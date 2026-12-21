@@ -1,0 +1,23 @@
+{
+  "manifest_version": 3,
+  "name": "Buytrail \u2014 Amazon Capture",
+  "version": "0.8.0",
+  "description": "Capture Amazon.in order history for your private Buytrail purchase dashboard.",
+  "permissions": [
+    "activeTab",
+    "scripting",
+    "downloads",
+    "tabs",
+    "storage"
+  ],
+  "host_permissions": [
+    "https://www.amazon.in/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "Buytrail Amazon capture"
+  }
+}
