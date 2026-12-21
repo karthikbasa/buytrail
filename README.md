@@ -82,3 +82,40 @@ The one-click extension capture now follows Amazon Your Orders' enabled Next pag
 
 ## Product name
 Buytrail — Every purchase leaves a trail. The dashboard is designed to expand from Amazon to other online shopping and delivery platforms over time.
+
+
+## Swiggy Food Delivery import
+
+Swiggy Food Delivery orders are imported using the local `swiggy_sync.py` script. The Amazon Chrome extension is Amazon-only; **you do not need to update the extension for Swiggy**.
+
+### Set up the Swiggy session cookie
+
+1. Open [Swiggy](https://www.swiggy.com/my-account) in Chrome and make sure you are logged in.
+2. Open Chrome DevTools → **Application** → **Cookies** → `https://www.swiggy.com`.
+3. Find the cookie whose **Name** is exactly `_session_tid`.
+4. Copy the **Value** from that row. Do not use `sid`, the device ID, or another cookie.
+5. In the same folder as `swiggy_sync.py`, create a file named `swiggy_cookie.txt` containing this single line:
+
+   ```text
+   _session_tid=PASTE_THE_COPIED_VALUE_HERE
+   ```
+
+   Keep the cookie private. It is a login credential: do not share it, commit it to Git, upload it, or paste it into chats. The cookie file should remain local and must not be added to the repository.
+
+### Fetch and import orders
+
+From Terminal, in the folder containing `swiggy_sync.py`, run:
+
+```bash
+python3 swiggy_sync.py --full
+```
+
+The script fetches the available Food Delivery order history and writes the normalized export to `swiggy/sw iggy_orders.json` (without the space: `swiggy/swiggy_orders.json`). It also maintains a local SQLite database and creates an item CSV in the same output folder.
+
+Then open Buytrail → **Swiggy** → **Import Swiggy JSON**, and select `swiggy/swiggy_orders.json`.
+
+For later updates, run `python3 swiggy_sync.py` to fetch new orders, then import the refreshed JSON into Buytrail. Use `--export-only` to regenerate the JSON/CSV from the local database without contacting Swiggy.
+
+**Troubleshooting:** If Swiggy returns `Oops!! Something went wrong`, first check that you copied the value from the `_session_tid` cookie row (not `sid` or the device ID). If it still fails, the session may have expired or Swiggy may have changed its undocumented website endpoint; log in again and copy a fresh `_session_tid` value. Never send the cookie to anyone.
+
+This importer uses an undocumented endpoint called by Swiggy's website. It is unofficial and may stop working if Swiggy changes its site or authentication.
