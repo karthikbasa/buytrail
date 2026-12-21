@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import './style.css';
+import SwiggyDashboard from './SwiggyDashboard.jsx';
 
 const KEY = 'expense-tracker-amazon-v1';
 const categories = ['Household', 'Personal care', 'Electronics', 'Groceries', 'Pet supplies', 'Clothing', 'Books', 'Other'];
@@ -12,6 +13,7 @@ function App() {
   const [orders, setOrders] = useState(readSaved);
   const [notice, setNotice] = useState('Import an Amazon capture JSON file to get started.');
   const [month, setMonth] = useState('all');
+  const [platform, setPlatform] = useState('amazon');
 
   const rows = useMemo(() => orders.flatMap(order => {
     const rawProducts = Array.isArray(order.products) ? order.products : [];
@@ -141,7 +143,10 @@ function App() {
   }
   function clearAll() { if (confirm('Delete all locally stored imported orders?')) { persist([]); setNotice('Local purchase data cleared.'); } }
 
+  if (platform === 'swiggy') return <main className="shell"><PlatformTabs active={platform} onChange={setPlatform}/><SwiggyDashboard/></main>;
+
   return <main className="shell">
+    <PlatformTabs active={platform} onChange={setPlatform}/>
     <header><div><p className="eyebrow">YOUR ONLINE PURCHASES, IN ONE PLACE</p><h1 className="brand-title">buytrail</h1><p className="muted">Every purchase leaves a trail.</p></div><label className="import"><input type="file" accept="application/json,.json" onChange={importFile}/><span>＋ Import Amazon JSON</span></label></header>
     <p className="notice">{notice}</p>
     <section className="toolbar"><label>Period <select value={month} onChange={e=>setMonth(e.target.value)}><option value="all">All time</option>{availableMonths.map(m=><option key={m} value={m}>{new Date(`${m}-01T12:00:00`).toLocaleDateString('en-IN',{month:'long',year:'numeric'})}</option>)}</select></label><button className="quiet" onClick={clearAll}>Clear local data</button></section>
@@ -153,6 +158,10 @@ function App() {
     <footer>Data stays in this browser's local storage. Export/backup and refund reconciliation are planned for a later iteration.</footer>
   </main>;
 }
+function PlatformTabs({ active, onChange }) {
+  return <nav className="platform-tabs" aria-label="Shopping platforms"><button className={active === 'amazon' ? 'active' : ''} onClick={() => onChange('amazon')}>Amazon</button><button className={active === 'swiggy' ? 'active' : ''} onClick={() => onChange('swiggy')}>Swiggy</button></nav>;
+}
+
 function TopPurchasesTable({ items }) {
   if (!items.length) return <div className="empty compact">No purchase data for this period.</div>;
   return <div className="table-wrap top-table"><table><thead><tr><th>Product</th><th>Qty</th><th>Avg. price</th><th>Total spend</th></tr></thead><tbody>{items.map(item=><tr key={item.key}><td className="product">{item.title}</td><td>{item.quantity}</td><td>{item.averagePrice != null ? money(item.averagePrice) : '—'}</td><td>{item.spend ? money(item.spend) : '—'}</td></tr>)}</tbody></table></div>;

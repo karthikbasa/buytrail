@@ -3,3 +3,7 @@ dist/
 .DS_Store
 .env
 .env.local
+
+# Swiggy local credentials, database, and generated exports
+swiggy_cookie.txt
+swiggy/
