@@ -119,3 +119,8 @@ For later updates, run `python3 swiggy_sync.py` to fetch new orders, then import
 **Troubleshooting:** If Swiggy returns `Oops!! Something went wrong`, first check that you copied the value from the `_session_tid` cookie row (not `sid` or the device ID). If it still fails, the session may have expired or Swiggy may have changed its undocumented website endpoint; log in again and copy a fresh `_session_tid` value. Never send the cookie to anyone.
 
 This importer uses an undocumented endpoint called by Swiggy's website. It is unofficial and may stop working if Swiggy changes its site or authentication.
+
+
+## Household expense views
+
+Before importing an Amazon or Swiggy JSON file, enter the person's name in the **Person for this import** field. Names are remembered locally in this browser to make future imports quicker. Use the **Person** filter to view Everyone or one person at a time. Ownership is stored on each imported order in browser local storage; it is not added to the source JSON or committed to the repository. Older orders without an owner appear as **Unassigned** until their export is imported again with a person's name.
