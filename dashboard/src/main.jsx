@@ -5,6 +5,9 @@ import './style.css';
 import SwiggyDashboard from './SwiggyDashboard.jsx';
 
 const KEY = 'expense-tracker-amazon-v1';
+const PEOPLE_KEY = 'buytrail-household-people-v1';
+const readPeople = () => { try { const value = JSON.parse(localStorage.getItem(PEOPLE_KEY) || '[]'); return Array.isArray(value) ? value : []; } catch { return []; } };
+const savePerson = (name) => { const clean = String(name || '').trim(); if (!clean) return readPeople(); const next = [...new Set([...readPeople(), clean])]; localStorage.setItem(PEOPLE_KEY, JSON.stringify(next)); return next; };
 const categories = ['Household', 'Personal care', 'Electronics', 'Groceries', 'Pet supplies', 'Clothing', 'Books', 'Other'];
 const money = (n) => new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 0 }).format(n || 0);
 const readSaved = () => { try { const saved = JSON.parse(localStorage.getItem(KEY) || '[]'); return Array.isArray(saved) ? saved.map(normalizeOrderDate) : []; } catch { return []; } };
@@ -14,6 +17,9 @@ function App() {
   const [notice, setNotice] = useState('Import an Amazon capture JSON file to get started.');
   const [month, setMonth] = useState('all');
   const [platform, setPlatform] = useState('amazon');
+  const [people, setPeople] = useState(readPeople);
+  const [importPerson, setImportPerson] = useState('');
+  const [selectedPerson, setSelectedPerson] = useState('all');
 
   const rows = useMemo(() => orders.flatMap(order => {
     const rawProducts = Array.isArray(order.products) ? order.products : [];
@@ -54,9 +60,11 @@ function App() {
       };
     });
   }), [orders]);
-  const availableMonths = [...new Set(orders.map(o => getOrderDate(o)?.slice(0, 7)).filter(Boolean))].sort().reverse();
-  const filteredRows = month === 'all' ? rows : rows.filter(r => r.date?.startsWith(month));
-  const filteredOrders = month === 'all' ? orders : orders.filter(o => getOrderDate(o)?.startsWith(month));
+  const personOrders = selectedPerson === 'all' ? orders : orders.filter(o => (o.owner || 'Unassigned') === selectedPerson);
+  const personRows = rows.filter(r => { const order = orders.find(o => (o.orderId || o.orderDateText) === (r.orderId || r.id.split('-')[0])); return selectedPerson === 'all' || (order?.owner || 'Unassigned') === selectedPerson; });
+  const availableMonths = [...new Set(personOrders.map(o => getOrderDate(o)?.slice(0, 7)).filter(Boolean))].sort().reverse();
+  const filteredRows = (month === 'all' ? personRows : personRows.filter(r => r.date?.startsWith(month)));
+  const filteredOrders = month === 'all' ? personOrders : personOrders.filter(o => getOrderDate(o)?.startsWith(month));
   const categoryData = Object.entries(filteredRows.reduce((acc, r) => { acc[r.category] = (acc[r.category] || 0) + r.amount; return acc; }, {})).map(([category, amount]) => ({ category, amount })).sort((a,b) => b.amount-a.amount);
   // Aggregate repeat purchases by ASIN (fallback: normalized title). Quantities are
   // summed across orders; spend uses captured line totals only, never quantity × price.
@@ -86,7 +94,7 @@ function App() {
   const periodLabel = month === 'all' ? 'All time' : new Date(`${month}-01T12:00:00`).toLocaleDateString('en-IN', { month: 'long', year: 'numeric' });
   // Month-over-month chart is always based on all captured orders, independent of the table's period filter.
   // Each order contributes its total exactly once.
-  const monthlySpend = Object.values(orders.reduce((acc, order) => {
+  const monthlySpend = Object.values(personOrders.reduce((acc, order) => {
     const date = getOrderDate(order);
     const key = date?.slice(0, 7);
     if (!key) return acc;
@@ -108,14 +116,19 @@ function App() {
     try {
       const data = JSON.parse(await file.text());
       if (!Array.isArray(data.orders)) throw new Error('This does not look like an Amazon capture JSON file.');
-      const byId = new Map(orders.map((order, index) => [order.orderId || `legacy-${index}`, order]));
+      const owner = importPerson.trim();
+      if (!owner) throw new Error('Enter the person’s name before importing this file.');
+      const nextPeople = savePerson(owner); setPeople(nextPeople);
+      const byId = new Map(orders.map((order, index) => [`${order.owner || 'Unassigned'}::${order.orderId || `legacy-${index}`}`, order]));
       let added = 0;
       let refreshed = 0;
       for (const incomingOrder of data.orders) {
-        const key = incomingOrder.orderId || `unidentified-${added}`;
-        const existingOrder = byId.get(key);
+        const orderId = incomingOrder.orderId || `unidentified-${added}`;
+        const key = `${owner}::${orderId}`;
+        const legacyKey = `Unassigned::${orderId}`;
+        const existingOrder = byId.get(key) || byId.get(legacyKey);
         if (!existingOrder) {
-          byId.set(key, normalizeOrderDate(incomingOrder));
+          byId.set(key, normalizeOrderDate({ ...incomingOrder, owner }));
           added++;
           continue;
         }
@@ -129,7 +142,8 @@ function App() {
             category: item.category && item.category !== 'Other' ? item.category : (old.category || item.category || 'Other')
           };
         });
-        byId.set(key, normalizeOrderDate({ ...existingOrder, ...incomingOrder, products: mergedItems }));
+        byId.delete(legacyKey);
+        byId.set(key, normalizeOrderDate({ ...existingOrder, ...incomingOrder, owner, products: mergedItems }));
         refreshed++;
       }
       persist([...byId.values()]);
@@ -147,15 +161,15 @@ function App() {
 
   return <main className="shell">
     <PlatformTabs active={platform} onChange={setPlatform}/>
-    <header><div><p className="eyebrow">YOUR ONLINE PURCHASES, IN ONE PLACE</p><h1 className="brand-title">buytrail</h1><p className="muted">Every purchase leaves a trail.</p></div><label className="import"><input type="file" accept="application/json,.json" onChange={importFile}/><span>＋ Import Amazon JSON</span></label></header>
+    <header><div><p className="eyebrow">YOUR ONLINE PURCHASES, IN ONE PLACE</p><h1 className="brand-title">buytrail</h1><p className="muted">Every purchase leaves a trail.</p></div><div className="import-stack"><label className="person-entry">Person for this import<input list="buytrail-people" value={importPerson} onChange={e=>setImportPerson(e.target.value)} placeholder="Enter a name"/><datalist id="buytrail-people">{people.map(name=><option key={name} value={name}/>)}</datalist></label><label className="import"><input type="file" accept="application/json,.json" onChange={importFile}/><span>＋ Import Amazon JSON</span></label></div></header>
     <p className="notice">{notice}</p>
-    <section className="toolbar"><label>Period <select value={month} onChange={e=>setMonth(e.target.value)}><option value="all">All time</option>{availableMonths.map(m=><option key={m} value={m}>{new Date(`${m}-01T12:00:00`).toLocaleDateString('en-IN',{month:'long',year:'numeric'})}</option>)}</select></label><button className="quiet" onClick={clearAll}>Clear local data</button></section>
+    <section className="toolbar"><label>Person <select value={selectedPerson} onChange={e=>setSelectedPerson(e.target.value)}><option value="all">Everyone</option>{[...new Set([...people, ...orders.map(o=>o.owner || 'Unassigned')])].map(name=><option key={name} value={name}>{name}</option>)}</select></label><label>Period <select value={month} onChange={e=>setMonth(e.target.value)}><option value="all">All time</option>{availableMonths.map(m=><option key={m} value={m}>{new Date(`${m}-01T12:00:00`).toLocaleDateString('en-IN',{month:'long',year:'numeric'})}</option>)}</select></label><button className="quiet" onClick={clearAll}>Clear local data</button></section>
     <section className="stats"><article><span>Net spend captured</span><strong>{money(total)}</strong><small>Sum of unique captured order totals</small></article><article><span>Orders imported</span><strong>{filteredOrders.length}</strong><small>Unique Amazon order IDs</small></article><article><span>Needs review</span><strong>{needsReview}</strong><small>Items without confirmed line prices</small></article></section>
     <section className="panel"><div className="panel-head"><div><h2>Month-over-month spend</h2><p className="muted">Monthly order totals across all captured months. Each order is counted once.</p></div></div>{monthlySpend.length ? <div className="chart"><ResponsiveContainer width="100%" height="270"><BarChart data={monthlySpend} margin={{top:10,right:15,left:8,bottom:5}}><CartesianGrid strokeDasharray="3 3" vertical={false}/><XAxis dataKey="label" tick={{fontSize:11}}/><YAxis tick={{fontSize:11}} tickFormatter={v => `₹${Math.round(v / 1000)}k`}/><Tooltip labelFormatter={(label) => `Month: ${label}`} formatter={(value, name, item) => [money(value), `Spend · ${item.payload.orders} orders`]}/><Bar dataKey="spend" name="Monthly spend" fill="#315fba" radius={[6,6,0,0]}/></BarChart></ResponsiveContainer></div> : <div className="empty">Monthly spend will appear once orders with dates are imported.</div>}</section>
     <section className="panel"><div className="panel-head"><div><h2>Spending by category</h2><p className="muted">Item-level spend grouped by category · {periodLabel}. Uses captured line totals.</p></div></div>{categoryData.length ? <div className="chart"><ResponsiveContainer width="100%" height="270"><BarChart data={categoryData} margin={{top:10,right:15,left:8,bottom:5}}><CartesianGrid strokeDasharray="3 3" vertical={false}/><XAxis dataKey="category" tick={{fontSize:11}}/><YAxis tick={{fontSize:11}} tickFormatter={v=>`₹${Math.round(v/1000)}k`}/><Tooltip formatter={v=>money(v)}/><Bar dataKey="amount" name="Category spend" fill="#20836d" radius={[6,6,0,0]}/></BarChart></ResponsiveContainer></div> : <div className="empty">No item-level prices available for this period. Import a capture, then review the extracted items below.</div>}</section>
     <section className="panel"><div className="panel-head"><div><h2>Top purchases</h2><p className="muted">Ranked by total units purchased. Repeat buys of the same ASIN are combined.</p></div></div><div className="top-grid"><div><h3>Overall · Top 5</h3><TopPurchasesTable items={topOverall}/></div><div><h3>{periodLabel} · Top 5</h3><TopPurchasesTable items={topPeriod}/></div></div><p className="footnote">Average price is based on captured line totals ÷ quantity where available; otherwise it uses the captured unit price. Missing prices are left blank.</p></section>
     <section className="panel"><div className="panel-head"><div><h2>Imported items</h2><p className="muted">Only purchased products with a valid Amazon ASIN are shown. Order fees and summary rows are excluded.</p></div><span className="count">{filteredRows.length} rows</span></div>{filteredRows.length ? <div className="table-wrap"><table><thead><tr><th>Purchase</th><th>Date</th><th>Qty</th><th>Unit price</th><th>Line total</th><th>Category</th><th>Review</th></tr></thead><tbody>{filteredRows.map(r=><tr key={r.id}><td className="product">{r.title || 'Unnamed item'}<small>Order {r.orderId || 'ID unavailable'}</small></td><td>{r.date || r.status || 'Unknown'}</td><td>{r.quantity}</td><td>{r.unitPrice != null ? money(r.unitPrice) : '—'}</td><td>{r.amount ? money(r.amount) : '—'}</td><td><select value={r.category} onChange={e=>updateCategory(r.id,e.target.value)}>{categories.map(c=><option key={c}>{c}</option>)}</select></td><td>{r.needsReview ? <span className="review">Check price</span> : <span className="ok">Confirmed</span>}</td></tr>)}</tbody></table></div> : <div className="empty">Your imported products will appear here.</div>}</section>
-    <footer>Data stays in this browser's local storage. Export/backup and refund reconciliation are planned for a later iteration.</footer>
+    <footer>Person names and expense ownership are stored only in this browser's local storage. Data stays in this browser's local storage. Export/backup and refund reconciliation are planned for a later iteration.</footer>
   </main>;
 }
 function PlatformTabs({ active, onChange }) {
