@@ -56,12 +56,13 @@ function App() {
         category: p.category || 'Other',
         needsReview: p.needsReview !== false,
         orderId: order.orderId,
+        owner: order.owner || 'Unassigned',
         status: order.statusText || ''
       };
     });
   }), [orders]);
   const personOrders = selectedPerson === 'all' ? orders : orders.filter(o => (o.owner || 'Unassigned') === selectedPerson);
-  const personRows = rows.filter(r => { const order = orders.find(o => (o.orderId || o.orderDateText) === (r.orderId || r.id.split('-')[0])); return selectedPerson === 'all' || (order?.owner || 'Unassigned') === selectedPerson; });
+  const personRows = selectedPerson === 'all' ? rows : rows.filter(r => r.owner === selectedPerson);
   const availableMonths = [...new Set(personOrders.map(o => getOrderDate(o)?.slice(0, 7)).filter(Boolean))].sort().reverse();
   const filteredRows = (month === 'all' ? personRows : personRows.filter(r => r.date?.startsWith(month)));
   const filteredOrders = month === 'all' ? personOrders : personOrders.filter(o => getOrderDate(o)?.startsWith(month));
@@ -89,7 +90,7 @@ function App() {
       averagePrice: item.pricedQuantity ? item.spend / item.pricedQuantity : (item.unitPriceFallback.length ? item.unitPriceFallback.reduce((a,b)=>a+b,0) / item.unitPriceFallback.length : null)
     })).sort((a,b) => b.quantity-a.quantity || b.spend-a.spend).slice(0, 5);
   };
-  const topOverall = aggregateTopPurchases(rows);
+  const topOverall = aggregateTopPurchases(personRows);
   const topPeriod = aggregateTopPurchases(filteredRows);
   const periodLabel = month === 'all' ? 'All time' : new Date(`${month}-01T12:00:00`).toLocaleDateString('en-IN', { month: 'long', year: 'numeric' });
   // Month-over-month chart is always based on all captured orders, independent of the table's period filter.
