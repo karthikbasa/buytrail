@@ -592,17 +592,9 @@ async function runFirstClubCapture(tabId) {
         });
         opened = openResult?.result || null;
 
-        // If the browser restored a partially hydrated history view, scroll it
-        // to the bottom once more and retry the exact card signature.
-        if (opened?.reason === 'order_card_not_found_after_scroll') {
-          await chrome.scripting.executeScript({ target: { tabId }, func: scanFirstClubOrdersInPage });
-          [openResult] = await chrome.scripting.executeScript({
-            target: { tabId },
-            func: openFirstClubOrderCardInPage,
-            args: [card.signature]
-          });
-          opened = openResult?.result || null;
-        }
+        // The card opener itself searches forward incrementally when the
+        // restored history view has only mounted the latest orders. Never
+        // rerun the full infinite-scroll pass for each missed card.
 
         if (opened?.detailUrl) {
           await navigateAndWait(tabId, opened.detailUrl, 25000);
