@@ -14,11 +14,12 @@
 .overview-content .platform-heading{align-items:center}
 .overview-person{display:flex;align-items:center;gap:9px;color:#718078;font-size:12px;font-weight:650}
 .overview-person select{min-width:150px}
-.overview-stats{grid-template-columns:repeat(3,1fr)}
+.overview-stats{grid-template-columns:repeat(4,minmax(0,1fr))}
 .platform-spend-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin-top:16px}
 .platform-spend-grid article{background:#f7f9f8;border:1px solid #edf0ee;border-radius:10px;padding:15px}
 .platform-spend-grid span,.platform-spend-grid small{display:block;color:#718078;font-size:12px}
 .platform-spend-grid strong{display:block;font-size:21px;letter-spacing:-.03em;margin:7px 0 4px}
 .overview-content .top-grid{grid-template-columns:1fr 1fr}
 .overview-content .top-table .product{min-width:145px}
+@media(max-width:1000px){.overview-stats{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:700px){.overview-content .platform-heading{align-items:flex-start}.overview-stats,.platform-spend-grid{grid-template-columns:1fr}.overview-content .top-grid{grid-template-columns:1fr}}
