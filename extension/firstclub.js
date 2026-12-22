@@ -122,6 +122,7 @@ async function scanFirstClubOrdersInPage() {
 }
 
 async function openFirstClubOrderCardInPage(signature) {
+  const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
   const clean = value => (value || '').replace(/\s+/g, ' ').trim();
   const datePattern = /\b(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday|Mon|Tue|Wed|Thu|Fri|Sat|Sun),?\s+\d{1,2}\s+[A-Za-z]{3,9}\s+\d{4},?\s+\d{1,2}:\d{2}\s*[AP]M\b/i;
   const qualifies = element => {
@@ -133,33 +134,85 @@ async function openFirstClubOrderCardInPage(signature) {
       /\b(?:delivered|cancelled|refunded|returned|placed|processing)\b/i.test(text) &&
       datePattern.test(text);
   };
-  const candidates = [...document.querySelectorAll('article,section,li,div,a')].filter(qualifies);
-  const cards = candidates.filter(element =>
-    ![...element.children].some(child => qualifies(child))
-  );
-  const signatureParts = signature.split('|occurrence:');
-  const occurrence = Math.max(0, Number(signatureParts.pop()) || 0);
-  const baseSignature = signatureParts.join('|occurrence:');
-  const matches = cards.filter(element => {
-    const text = (element.innerText || '').trim();
-    const date = (clean(text).match(datePattern) || [])[0] || '';
-    const amount = (clean(text).match(/bill\s+total\s*:\s*₹\s*([\d,]+(?:\.\d{1,2})?)/i) || [])[1] || '';
-    const itemCount = (clean(text).match(/\b(\d+)\s+items?\b/i) || [])[1] || '';
-    return [date, amount, itemCount, clean(text).slice(0, 220)].join('|') === baseSignature;
-  });
-  const card = matches[occurrence];
+  const parts = signature.split('|occurrence:');
+  const occurrence = Math.max(0, Number(parts.pop()) || 0);
+  const baseSignature = parts.join('|occurrence:');
 
-  if (!card) return { opened: false, reason: 'order_card_not_found_after_scroll' };
+  const findCard = () => {
+    const candidates = [...document.querySelectorAll('article,section,li,div,a')].filter(qualifies);
+    const cards = candidates.filter(element =>
+      ![...element.children].some(child => qualifies(child))
+    );
+    const matches = cards.filter(element => {
+      const text = (element.innerText || '').trim();
+      const date = (clean(text).match(datePattern) || [])[0] || '';
+      const amount = (clean(text).match(/bill\s+total\s*:\s*₹\s*([\d,]+(?:\.\d{1,2})?)/i) || [])[1] || '';
+      const itemCount = (clean(text).match(/\b(\d+)\s+items?\b/i) || [])[1] || '';
+      return [date, amount, itemCount, clean(text).slice(0, 220)].join('|') === baseSignature;
+    });
+    // With virtualized lists, identical-looking cards may not be mounted
+    // simultaneously. Prefer the requested occurrence when present; otherwise
+    // use the first mounted exact match as we walk the list in order.
+    return matches[occurrence] || matches[0] || null;
+  };
 
+  // First check the current viewport/list state. If history restoration only
+  // mounted the first few cards, walk downward incrementally until this exact
+  // card appears. Do not restart the full history scan for each order.
+  let card = findCard();
+  if (!card) {
+    const documentScroller = document.scrollingElement || document.documentElement;
+    const innerScroller = [...document.querySelectorAll('*')]
+      .filter(element => {
+        const style = getComputedStyle(element);
+        const rect = element.getBoundingClientRect();
+        return /(auto|scroll)/i.test(style.overflowY) &&
+          element.scrollHeight > element.clientHeight + 140 &&
+          element.clientHeight > Math.max(220, window.innerHeight * 0.45) &&
+          rect.width > window.innerWidth * 0.35;
+      })
+      .sort((a,b)=>(b.clientHeight*b.getBoundingClientRect().width)-(a.clientHeight*a.getBoundingClientRect().width))[0];
+    const useWindow = !innerScroller;
+    const target = useWindow ? null : innerScroller;
+    const getHeight = () => useWindow ? Math.max(documentScroller.scrollHeight,document.body?.scrollHeight||0) : target.scrollHeight;
+    const getTop = () => useWindow ? window.scrollY : target.scrollTop;
+    const getClientHeight = () => useWindow ? window.innerHeight : target.clientHeight;
+    const advance = amount => useWindow ? window.scrollBy(0,amount) : (target.scrollTop += amount);
+    let stableBottomRounds = 0;
+    let previousHeight = 0;
+    let previousCount = 0;
+    let steps = 0;
+
+    while (steps < 240) {
+      advance(Math.max(380,Math.floor(getClientHeight()*0.72)));
+      await sleep(450);
+      card = findCard();
+      if (card) break;
+
+      const height = getHeight();
+      const count = document.querySelectorAll('article,section,li,div,a').length;
+      const atBottom = getTop()+getClientHeight() >= height-12;
+      if (atBottom && height===previousHeight && count===previousCount) stableBottomRounds++;
+      else stableBottomRounds=0;
+      previousHeight=height;
+      previousCount=count;
+      if (stableBottomRounds>=6) break;
+      steps++;
+    }
+    if (!card) return { opened:false, reason:'target_order_not_found_after_incremental_scroll', scrollSteps:steps };
+  }
+
+  card.scrollIntoView({block:'center',behavior:'instant'});
+  await sleep(100);
   const anchor = [...card.querySelectorAll('a[href]')].find(a => {
     const label = clean(a.innerText || a.getAttribute('aria-label'));
     return label && !/rate\s+order/i.test(label) &&
       (datePattern.test(label) || /order\s+details|view\s+order/i.test(label));
   });
-  if (anchor?.href) return { opened: false, detailUrl: anchor.href };
+  if (anchor?.href) return { opened:false, detailUrl:anchor.href };
 
   card.click();
-  return { opened: true, url: location.href };
+  return { opened:true, url:location.href };
 }
 
 function readFirstClubOrderDetailsInPage() {
