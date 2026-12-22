@@ -7,6 +7,7 @@ async function scanFirstClubOrdersInPage() {
   const clean = value => (value || '').replace(/\s+/g, ' ').trim();
   const datePattern = /\b(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun),?\s+\d{1,2}\s+[A-Za-z]{3,9}\s+\d{4},?\s+\d{1,2}:\d{2}\s*[AP]M\b/i;
   const looksLikeCard = element => {
+    if (!element?.getClientRects?.().length) return false;
     const text = clean(element?.innerText);
     return text.length > 20 && text.length < 1800 &&
       /bill\s+total\s*:\s*₹/i.test(text) &&
@@ -54,7 +55,7 @@ async function scanFirstClubOrdersInPage() {
     previousCount = count;
 
     const atBottom = getTop() + getClientHeight() >= height - 12;
-    if (atBottom && stableRounds >= 5) break;
+    if (atBottom && stableRounds >= 7) break;
 
     scrollBy(Math.max(450, Math.floor(getClientHeight() * 0.78)));
     await sleep(550);
@@ -124,6 +125,7 @@ async function openFirstClubOrderCardInPage(signature) {
   const clean = value => (value || '').replace(/\s+/g, ' ').trim();
   const datePattern = /\b(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun),?\s+\d{1,2}\s+[A-Za-z]{3,9}\s+\d{4},?\s+\d{1,2}:\d{2}\s*[AP]M\b/i;
   const qualifies = element => {
+    if (!element?.getClientRects?.().length) return false;
     const text = clean(element?.innerText);
     return text.length > 20 && text.length < 1800 &&
       /bill\s+total\s*:\s*₹/i.test(text) &&
