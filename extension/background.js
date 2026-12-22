@@ -546,6 +546,12 @@ async function runFirstClubCapture(tabId) {
   };
 
   try {
+    await setFirstClubProgress({
+      running: true,
+      message: 'Scanning FirstClub Order History and loading older orders…',
+      completed: 0,
+      total: 0
+    });
     await waitForFirstClubView(tabId, 'history', 12000);
     const [scanResult] = await chrome.scripting.executeScript({
       target: { tabId },
