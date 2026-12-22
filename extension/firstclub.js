@@ -15,14 +15,37 @@ async function scanFirstClubOrdersInPage() {
       datePattern.test(text);
   };
 
+  // Prefer the document scroller when it owns the page height; otherwise use
+  // the largest visible inner vertical scroller (some storefront layouts use one).
+  const documentScroller = document.scrollingElement || document.documentElement;
+  const innerScroller = [...document.querySelectorAll('*')]
+    .filter(element => {
+      const style = getComputedStyle(element);
+      const rect = element.getBoundingClientRect();
+      return /(auto|scroll)/i.test(style.overflowY) &&
+        element.scrollHeight > element.clientHeight + 140 &&
+        element.clientHeight > Math.max(220, window.innerHeight * 0.45) &&
+        rect.width > window.innerWidth * 0.35;
+    })
+    .sort((a, b) => (b.clientHeight * b.getBoundingClientRect().width) - (a.clientHeight * a.getBoundingClientRect().width))[0];
+  const useWindow = documentScroller.scrollHeight > window.innerHeight + 140;
+  const scrollTarget = useWindow ? null : (innerScroller || documentScroller);
+  const getHeight = () => useWindow ? Math.max(documentScroller.scrollHeight, document.body?.scrollHeight || 0) : scrollTarget.scrollHeight;
+  const getTop = () => useWindow ? window.scrollY : scrollTarget.scrollTop;
+  const getClientHeight = () => useWindow ? window.innerHeight : scrollTarget.clientHeight;
+  const scrollBy = amount => useWindow
+    ? window.scrollBy(0, amount)
+    : (scrollTarget.scrollTop += amount);
+  const scrollToTop = () => useWindow ? window.scrollTo(0, 0) : (scrollTarget.scrollTop = 0);
+
   let previousHeight = 0;
   let previousCount = 0;
   let stableRounds = 0;
   let steps = 0;
-  const maxSteps = 180;
+  const maxSteps = 240;
 
   while (steps < maxSteps) {
-    const height = Math.max(document.body?.scrollHeight || 0, document.documentElement?.scrollHeight || 0);
+    const height = getHeight();
     const count = [...document.querySelectorAll('article,section,li,div,a')]
       .filter(looksLikeCard).length;
     if (height === previousHeight && count === previousCount) stableRounds++;
@@ -30,10 +53,10 @@ async function scanFirstClubOrdersInPage() {
     previousHeight = height;
     previousCount = count;
 
-    const atBottom = window.scrollY + window.innerHeight >= height - 12;
+    const atBottom = getTop() + getClientHeight() >= height - 12;
     if (atBottom && stableRounds >= 5) break;
 
-    window.scrollBy(0, Math.max(450, Math.floor(window.innerHeight * 0.78)));
+    scrollBy(Math.max(450, Math.floor(getClientHeight() * 0.78)));
     await sleep(550);
     steps++;
   }
@@ -54,7 +77,11 @@ async function scanFirstClubOrdersInPage() {
     const totalMatch = text.match(/bill\s+total\s*:\s*₹\s*([\d,]+(?:\.\d{1,2})?)/i);
     const itemMatch = text.match(/\b(\d+)\s+items?\b/i);
     const statusMatch = text.match(/\b(delivered|cancelled|refunded|returned|placed|processing)\b/i);
-    const signature = [dateText, totalMatch?.[1] || '', itemMatch?.[1] || '', text.slice(0, 220)].join('|');
+    const imageHints = [...card.querySelectorAll('img')]
+      .slice(0, 6)
+      .map(image => clean(image.alt) || (image.currentSrc || image.src || '').split('?')[0].split('/').slice(-1)[0] || '')
+      .filter(Boolean);
+    const signature = [dateText, totalMatch?.[1] || '', itemMatch?.[1] || '', text.slice(0, 220), ...imageHints].join('|');
     const link = [...card.querySelectorAll('a[href]')].find(anchor => {
       const label = clean(anchor.innerText || anchor.getAttribute('aria-label'));
       return label && !/rate\s+order/i.test(label) &&
@@ -74,7 +101,7 @@ async function scanFirstClubOrdersInPage() {
     order.dateText && list.findIndex(other => other.signature === order.signature) === index
   );
 
-  window.scrollTo(0, 0);
+  scrollToTop();
   await sleep(250);
 
   return {
@@ -83,7 +110,8 @@ async function scanFirstClubOrdersInPage() {
       title: document.title,
       url: location.href,
       scrollSteps: steps,
-      reachedBottom: window.scrollY + window.innerHeight >= Math.max(document.body?.scrollHeight || 0, document.documentElement?.scrollHeight || 0) - 12,
+      reachedBottom: getTop() + getClientHeight() >= getHeight() - 12,
+      scrollContainer: useWindow ? 'document' : (scrollTarget === innerScroller ? 'inner' : 'document-element'),
       maxStepsReached: steps >= maxSteps,
       matchedOrderCards: orders.length,
       note: 'Cards are identified from visible status, date, item count and Bill total text. The capture reads rendered UI only.'
@@ -229,7 +257,35 @@ function readFirstClubOrderDetailsInPage() {
     if (index < 0) return null;
     const segment = lines.slice(index, index + 3).join(' ');
     const values = moneyValues(segment);
-    return values.length ? values[values.length - 1] : null;
+    if (values.length) return values[values.length - 1];
+    const plain = segment.match(new RegExp(label + '\\s*[:：]?\\s*₹?([\\d,]+(?:\\.\\d{1,2})?)\\s*
+  const savingsMatch = bodyText.match(/you\s+saved\s+₹\s*([\d,]+(?:\.\d{1,2})?)/i);
+
+  return {
+    isDetailPage,
+    orderId: idMatch?.[1] || '',
+    orderDateText: placedMatch?.[1] || '',
+    statusText: statusMatch?.[1] || '',
+    itemCount: itemCountMatch ? Number(itemCountMatch[1]) : null,
+    products,
+    itemsTotal: valueAfterLabel('Items total'),
+    deliveryFee: valueAfterLabel('Delivery Fee'),
+    handlingFee: valueAfterLabel('Handling Fee'),
+    orderTotal: valueAfterLabel('Total'),
+    savings: savingsMatch ? Number(savingsMatch[1].replace(/,/g, '')) : null,
+    rawText: rawVisibleText,
+    url: location.href,
+    diagnostics: {
+      title: document.title,
+      headingText,
+      productCandidates: titleNodes.length,
+      productsMatched: products.length,
+      bodyStart: bodyText.slice(0, 800)
+    }
+  };
+}
+, 'i'));
+    return plain ? Number(plain[1].replace(/,/g, '')) : null;
   };
   const savingsMatch = bodyText.match(/you\s+saved\s+₹\s*([\d,]+(?:\.\d{1,2})?)/i);
 
