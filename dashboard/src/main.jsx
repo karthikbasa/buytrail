@@ -4,6 +4,7 @@ import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxi
 import './style.css';
 import SwiggyDashboard from './SwiggyDashboard.jsx';
 import BlinkitDashboard from './BlinkitDashboard.jsx';
+import OverviewDashboard from './OverviewDashboard.jsx';
 
 const KEY = 'expense-tracker-amazon-v1';
 const PEOPLE_KEY = 'buytrail-household-people-v1';
@@ -17,7 +18,7 @@ function App() {
   const [orders, setOrders] = useState(readSaved);
   const [notice, setNotice] = useState('Import an Amazon capture JSON file to get started.');
   const [month, setMonth] = useState('all');
-  const [platform, setPlatform] = useState('amazon');
+  const [platform, setPlatform] = useState('overview');
   const [people, setPeople] = useState(readPeople);
   const [importPerson, setImportPerson] = useState('');
   const [selectedPerson, setSelectedPerson] = useState('all');
@@ -159,6 +160,7 @@ function App() {
   }
   function clearAll() { if (confirm('Delete all locally stored imported orders?')) { persist([]); setNotice('Local purchase data cleared.'); } }
 
+  if (platform === 'overview') return <main className="shell"><PlatformTabs active={platform} onChange={setPlatform}/><OverviewDashboard/></main>;
   if (platform === 'swiggy') return <main className="shell"><PlatformTabs active={platform} onChange={setPlatform}/><SwiggyDashboard/></main>;
   if (platform === 'blinkit') return <main className="shell"><PlatformTabs active={platform} onChange={setPlatform}/><BlinkitDashboard/></main>;
 
@@ -176,7 +178,7 @@ function App() {
   </main>;
 }
 function PlatformTabs({ active, onChange }) {
-  return <nav className="platform-tabs" aria-label="Shopping platforms"><button className={active === 'amazon' ? 'active' : ''} onClick={() => onChange('amazon')}>Amazon</button><button className={active === 'swiggy' ? 'active' : ''} onClick={() => onChange('swiggy')}>Swiggy</button><button className={active === 'blinkit' ? 'active' : ''} onClick={() => onChange('blinkit')}>Blinkit</button></nav>;
+  return <nav className="platform-tabs" aria-label="Shopping platforms"><button className={active === 'overview' ? 'active' : ''} onClick={() => onChange('overview')}>Overview</button><button className={active === 'amazon' ? 'active' : ''} onClick={() => onChange('amazon')}>Amazon</button><button className={active === 'swiggy' ? 'active' : ''} onClick={() => onChange('swiggy')}>Swiggy</button><button className={active === 'blinkit' ? 'active' : ''} onClick={() => onChange('blinkit')}>Blinkit</button></nav>;
 }
 
 function TopPurchasesTable({ items }) {
