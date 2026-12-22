@@ -289,15 +289,12 @@ function readFirstClubOrderDetailsInPage() {
     diagnostics: {
       title: document.title,
       headingText,
-      productCandidates: titleNodes.length,
+      productCandidates: products.length,
       productsMatched: products.length,
       bodyStart: bodyText.slice(0, 800)
     }
   };
 }
-, 'i'));
-    return plain ? Number(plain[1].replace(/,/g, '')) : null;
-  };
   const savingsMatch = bodyText.match(/you\s+saved\s+₹\s*([\d,]+(?:\.\d{1,2})?)/i);
 
   return {
