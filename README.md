@@ -124,3 +124,55 @@ This importer uses an undocumented endpoint called by Swiggy's website. It is un
 ## Household expense views
 
 Before importing an Amazon or Swiggy JSON file, enter the person's name in the **Person for this import** field. Names are remembered locally in this browser to make future imports quicker. Use the **Person** filter to view Everyone or one person at a time. Ownership is stored on each imported order in browser local storage; it is not added to the source JSON or committed to the repository. Older orders without an owner appear as **Unassigned** until their export is imported again with a person's name.
+
+
+## Blinkit order-history import (read-only)
+
+Blinkit purchase history is imported with `blinkit_sync.py`. It uses a normal
+Chrome window and your logged-in Blinkit account to read the order-history page
+and its order-detail pages. It does not copy cookies, access cart/reorder/payment
+actions, or place orders. Blinkit's website structure and endpoints are
+unofficial and can change; the script reports unreadable or unreconciled orders
+rather than silently treating them as complete.
+
+### One-time setup
+
+Requirements: Python 3 and Google Chrome.
+
+```bash
+python3 -m pip install playwright
+python3 -m playwright install chromium
+```
+
+### Fetch the last 12 months
+
+From Terminal, in the repository folder:
+
+```bash
+python3 blinkit_sync.py
+```
+
+Chrome opens with a separate local Buytrail browser profile. Log in to Blinkit
+in that window if prompted, then let the scan finish. The first run may take a
+few minutes because the script opens each order detail to verify item prices
+and bill totals.
+
+To fetch only the last six months:
+
+```bash
+python3 blinkit_sync.py --months 6
+```
+
+The script stores a local SQLite database and exports
+`blinkit/blinkit_orders.json` and `blinkit/blinkit_items.csv`. Re-running the
+script refreshes the selected date window. The export retains order status;
+cancelled/refunded orders should not be included in spending totals.
+
+The browser profile, database and exports are private local data. They are
+ignored by Git and must never be committed or shared. Do not paste session
+cookies or OTPs into chats.
+
+**Important:** This is a first read-only extraction step. Validate the first
+export against several Blinkit order details and the account's displayed order
+count before relying on analytics. The dashboard import and 6/12-month trend
+view will be wired in after this extraction is validated.
