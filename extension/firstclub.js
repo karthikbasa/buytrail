@@ -218,141 +218,146 @@ async function openFirstClubOrderCardInPage(signature) {
 function readFirstClubOrderDetailsInPage() {
   const clean = value => (value || '').replace(/\s+/g, ' ').trim();
   const moneyValues = value =>
-    [...String(value || '').matchAll(/₹\s*([\d,]+(?:\.\d{1,2})?)/g)]
+    [...String(value || '').matchAll(/(?:₹|Rs\.?\s*)\s*([\d,]+(?:\.\d{1,2})?)/gi)]
       .map(match => Number(match[1].replace(/,/g, '')));
   const lines = (document.body?.innerText || '').split(/\r?\n/).map(clean).filter(Boolean);
   const bodyText = lines.join('\n');
   const headingText = clean([...document.querySelectorAll('h1,h2,h3,[role="heading"]')]
     .map(element => element.innerText || element.textContent).join(' '));
-  const isDetailPage = /order\s+details/i.test(headingText + ' ' + bodyText.slice(0, 500)) &&
+  const isDetailPage = /order\s+details/i.test(headingText + ' ' + bodyText.slice(0, 700)) &&
     /order\s*#\s*[A-Z0-9-]+/i.test(bodyText);
 
   const idMatch = bodyText.match(/order\s*#\s*([A-Z0-9-]+)/i);
   const placedMatch = bodyText.match(/your\s+order\s+was\s+placed\s+on\s+([^\n]+)/i);
-  const statusMatch = bodyText.match(/\b(Delivered|Cancelled|Refunded|Returned|Processing|Placed)\b/i);
-  const itemCountMatch = bodyText.match(/item\s+details\s*\(\s*(\d+)\s+items?\s*\)/i);
-
   const detailsIndex = lines.findIndex(line => /item\s+details\s*\(/i.test(line));
-  const deliveryIndex = lines.findIndex((line, index) => index > detailsIndex && /delivery\s+information/i.test(line));
-  const visibleLines = detailsIndex >= 0
-    ? lines.slice(0, deliveryIndex > detailsIndex ? deliveryIndex : undefined)
-    : lines.slice(0, 180);
-  const rawVisibleText = visibleLines.join('\n').slice(0, 12000);
+  const summaryIndex = lines.findIndex((line,index) => index > detailsIndex && /^order\s+summary$/i.test(line));
+  const sectionEnd = summaryIndex > detailsIndex ? summaryIndex : lines.length;
+  const itemCountMatch = detailsIndex >= 0
+    ? (lines[detailsIndex].match(/item\s+details\s*\(\s*(\d+)\s+items?\s*\)/i) || [])
+    : [];
+  const sectionLines = detailsIndex >= 0 ? lines.slice(detailsIndex + 1, sectionEnd) : [];
+  const statusText = sectionLines.find(line => /^(?:Delivered|Cancelled|Refunded|Returned|Processing|Placed)$/i.test(line)) || '';
 
-  // The visible detail layout renders each product as a title, a quantity/
-  // unit-description line, then its price(s). Anchor on quantity lines to
-  // avoid nested DOM wrappers and duplicate title nodes.
+  // FirstClub renders each product as:
+  // title → one/two price rows → size/unit description → "x" → quantity.
+  // Quantity can be split into separate "x" and "1" lines, so parse on that
+  // delimiter instead of attempting to infer product cards from nested DOM.
   const products = [];
-  const seenTitles = new Set();
-  const quantityLinePattern = /^(.*?)\s*(?:x|×)\s*(\d+)\s*$/i;
-  for (let index = Math.max(0, detailsIndex); index < (deliveryIndex > detailsIndex ? deliveryIndex : lines.length); index++) {
-    const quantityLine = lines[index];
-    const quantityMatch = quantityLine.match(quantityLinePattern);
-    if (!quantityMatch) continue;
+  const isQuantityMarker = (line,index,all) =>
+    /^(?:x|×)$/i.test(line) && /^\d+$/.test(all[index + 1] || '') ||
+    /^(?:x|×)\s*\d+$/i.test(line);
 
-    const unitDescription = clean(quantityMatch[1]);
-    const quantity = Math.max(1, Number(quantityMatch[2] || 1));
-    const title = lines[index - 1] || '';
-    if (!title || title.length < 3 || title.length > 180 ||
-        /^(?:delivered|order summary|download invoice|rate this order|item details)/i.test(title)) continue;
+  const addProduct = (block, quantity) => {
+    const usable = block.filter(line =>
+      line && !/^(?:Delivered|Cancelled|Refunded|Returned|Processing|Placed)$/i.test(line)
+    );
+    if (!usable.length) return;
+    const priceIndexes = [];
+    usable.forEach((line,index) => {
+      if (moneyValues(line).length) priceIndexes.push(index);
+    });
+    const firstPriceIndex = priceIndexes.length ? priceIndexes[0] : usable.length;
+    const title = clean(usable.slice(0,firstPriceIndex).join(' '));
+    if (!title || title.length < 3) return;
 
-    const priceLines = lines.slice(index + 1, index + 4);
-    const prices = priceLines.flatMap(line => moneyValues(line));
-    if (!prices.length) continue;
-
-    const titleKey = title.toLocaleLowerCase();
-    if (seenTitles.has(titleKey)) continue;
-    seenTitles.add(titleKey);
-
+    const prices = priceIndexes.flatMap(index => moneyValues(usable[index]));
+    const unitDescription = clean(usable.slice(priceIndexes.length ? priceIndexes[priceIndexes.length-1] + 1 : firstPriceIndex).join(' ')) || null;
     const originalLineTotal = prices.length > 1 ? prices[0] : null;
-    const lineTotal = prices[prices.length - 1];
+    const lineTotal = prices.length ? prices[prices.length-1] : null;
+    const qty = Math.max(1,Number(quantity)||1);
+    const itemId = title.toLocaleLowerCase();
+
     products.push({
-      itemId: titleKey,
+      itemId,
       title,
-      quantity,
-      unitDescription: unitDescription || null,
-      originalUnitPrice: originalLineTotal == null ? null : Number((originalLineTotal / quantity).toFixed(2)),
-      unitPrice: Number((lineTotal / quantity).toFixed(2)),
+      quantity: qty,
+      unitDescription,
+      originalUnitPrice: originalLineTotal == null ? null : Number((originalLineTotal/qty).toFixed(2)),
+      unitPrice: lineTotal == null ? null : Number((lineTotal/qty).toFixed(2)),
       originalLineTotal,
       lineTotal,
       category: 'Other',
-      priceStatus: 'captured_from_visible_order_details',
-      needsReview: false,
-      rawText: [title, quantityLine, ...priceLines].join(' | ').slice(0, 520)
+      priceStatus: lineTotal == null ? 'price_not_visible' : 'captured_from_visible_order_details',
+      needsReview: lineTotal == null,
+      rawText: block.join(' | ').slice(0,520)
     });
-  }
-
-  // Fallback to DOM rows for any variant that renders quantity and product text
-  // in a single element rather than on separate visible lines.
-  if (!products.length) {
-    const main = document.querySelector('main,[role="main"]') || document.body;
-    const rows = [...main.querySelectorAll('li,[class*="product"],[class*="item"]')]
-      .map(element => clean(element.innerText || element.textContent))
-      .filter(text => text.length > 5 && text.length < 520 && moneyValues(text).length > 0);
-    for (const rowText of rows) {
-      const rowLines = rowText.split(/\r?\n/).map(clean).filter(Boolean);
-      const quantityIndex = rowLines.findIndex(line => quantityLinePattern.test(line));
-      if (quantityIndex < 1) continue;
-      const title = rowLines[quantityIndex - 1];
-      const quantityMatch = rowLines[quantityIndex].match(quantityLinePattern);
-      const prices = moneyValues(rowText);
-      if (!title || !prices.length) continue;
-      const titleKey = title.toLocaleLowerCase();
-      if (seenTitles.has(titleKey)) continue;
-      seenTitles.add(titleKey);
-      const quantity = Math.max(1, Number(quantityMatch?.[2] || 1));
-      const originalLineTotal = prices.length > 1 ? prices[0] : null;
-      const lineTotal = prices[prices.length - 1];
-      products.push({
-        itemId: titleKey, title, quantity, unitDescription: clean(quantityMatch?.[1]) || null,
-        originalUnitPrice: originalLineTotal == null ? null : Number((originalLineTotal / quantity).toFixed(2)),
-        unitPrice: Number((lineTotal / quantity).toFixed(2)), originalLineTotal, lineTotal,
-        category: 'Other', priceStatus: 'captured_from_visible_order_details_fallback',
-        needsReview: false, rawText: rowText
-      });
-    }
-  }
-  const valueAfterLabel = label => {
-    const index = lines.findIndex(line => new RegExp('^' + label + '\\b', 'i').test(line));
-    if (index < 0) return null;
-    const parseValue = (line, stripLabel = false) => {
-      const value = stripLabel
-        ? line.replace(new RegExp('^' + label + '\\b\\s*[:：]?', 'i'), '').trim()
-        : line.trim();
-      const numeric = [...value.matchAll(/(?:₹\\s*)?([\\d,]+(?:\\.\\d{1,2})?)/g)];
-      return numeric.length ? Number(numeric[numeric.length - 1][1].replace(/,/g, '')) : null;
-    };
-    const onLabelLine = parseValue(lines[index], true);
-    if (onLabelLine != null) return onLabelLine;
-    for (const nextLine of lines.slice(index + 1, index + 3)) {
-      if (/^(?:items total|delivery fee|handling fee|total)\\b/i.test(nextLine)) break;
-      const parsed = parseValue(nextLine);
-      if (parsed != null) return parsed;
-    }
-    return null;
   };
-  const savingsMatch = bodyText.match(/you\s+saved\s+₹\s*([\d,]+(?:\.\d{1,2})?)/i);
 
+  if (detailsIndex >= 0) {
+    let block = [];
+    for (let index = detailsIndex + 1; index < sectionEnd; index++) {
+      const line = lines[index];
+      if (isQuantityMarker(line,index,lines)) {
+        let quantity = 1;
+        if (/^(?:x|×)$/i.test(line)) {
+          quantity = Number(lines[index+1] || 1);
+          index++;
+        } else {
+          quantity = Number((line.match(/^(?:x|×)\s*(\d+)$/i) || [])[1] || 1);
+        }
+        addProduct(block,quantity);
+        block = [];
+      } else {
+        block.push(line);
+      }
+    }
+    // Retain a final visible product even if the quantity marker is absent;
+    // it will be marked for review if no price was available.
+    if (block.some(line => moneyValues(line).length)) addProduct(block,1);
+  }
+
+  const parsePlainAmount = value => {
+    const text = clean(value);
+    const matches = [...text.matchAll(/(?:₹|Rs\.?\s*)?\s*([\d,]+(?:\.\d{1,2})?)/gi)];
+    if (!matches.length) return null;
+    const match = matches[matches.length-1][1];
+    return Number(match.replace(/,/g,''));
+  };
+  const valueAfterLabel = label => {
+    const labelRegex = new RegExp('^' + label + '\\b\\s*[:：]?', 'i');
+    const index = lines.findIndex(line => labelRegex.test(line));
+    if (index < 0) return null;
+    const values = [];
+    const sameLine = lines[index].replace(labelRegex,'').trim();
+    if (sameLine) {
+      const parsed = parsePlainAmount(sameLine);
+      if (parsed != null) values.push(parsed);
+    }
+    const stopLabels = /^(?:items\s+total|delivery\s+fee|handling\s+fee|total|you\s+saved)\b/i;
+    for (let cursor=index+1; cursor<Math.min(lines.length,index+5); cursor++) {
+      if (stopLabels.test(lines[cursor])) break;
+      const parsed = parsePlainAmount(lines[cursor]);
+      if (parsed != null) values.push(parsed);
+      else if (values.length) break;
+    }
+    return values.length ? values[values.length-1] : null;
+  };
+
+  const savingsMatch = bodyText.match(/you\s+saved\s+₹\s*([\d,]+(?:\.\d{1,2})?)/i);
   return {
     isDetailPage,
     orderId: idMatch?.[1] || '',
     orderDateText: placedMatch?.[1] || '',
-    statusText: statusMatch?.[1] || '',
-    itemCount: itemCountMatch ? Number(itemCountMatch[1]) : null,
+    statusText,
+    itemCount: itemCountMatch.length ? Number(itemCountMatch[1]) : null,
     products,
     itemsTotal: valueAfterLabel('Items total'),
     deliveryFee: valueAfterLabel('Delivery Fee'),
     handlingFee: valueAfterLabel('Handling Fee'),
     orderTotal: valueAfterLabel('Total'),
-    savings: savingsMatch ? Number(savingsMatch[1].replace(/,/g, '')) : null,
-    rawText: rawVisibleText,
+    savings: savingsMatch ? Number(savingsMatch[1].replace(/,/g,'')) : null,
+    rawText: detailsIndex >= 0 ? lines.slice(0, lines.findIndex((line,index)=>index>detailsIndex && /^delivery\s+information$/i.test(line)) > detailsIndex
+      ? lines.findIndex((line,index)=>index>detailsIndex && /^delivery\s+information$/i.test(line))
+      : undefined).join('\n').slice(0,12000) : bodyText.slice(0,12000),
     url: location.href,
     diagnostics: {
       title: document.title,
       headingText,
       productCandidates: products.length,
       productsMatched: products.length,
-      bodyStart: bodyText.slice(0, 800)
+      extractedQuantity: products.reduce((sum,product)=>sum+product.quantity,0),
+      expectedItemCount: itemCountMatch.length ? Number(itemCountMatch[1]) : null,
+      bodyStart: bodyText.slice(0,1800)
     }
   };
 }
