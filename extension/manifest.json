@@ -1,23 +1,10 @@
 {
   "manifest_version": 3,
-  "name": "Buytrail \u2014 Amazon Capture",
-  "version": "0.8.0",
-  "description": "Capture Amazon.in order history for your private Buytrail purchase dashboard.",
-  "permissions": [
-    "activeTab",
-    "scripting",
-    "downloads",
-    "tabs",
-    "storage"
-  ],
-  "host_permissions": [
-    "https://www.amazon.in/*"
-  ],
-  "background": {
-    "service_worker": "background.js"
-  },
-  "action": {
-    "default_popup": "popup.html",
-    "default_title": "Buytrail Amazon capture"
-  }
+  "name": "Buytrail — Order Capture",
+  "version": "0.9.0",
+  "description": "Capture Amazon.in and FirstClub order history for your private Buytrail dashboard.",
+  "permissions": ["activeTab", "scripting", "downloads", "tabs", "storage"],
+  "host_permissions": ["https://www.amazon.in/*", "https://www.firstclub.tech/*", "https://*.firstclub.tech/*"],
+  "background": { "service_worker": "background.js" },
+  "action": { "default_popup": "popup.html", "default_title": "Buytrail order capture" }
 }
