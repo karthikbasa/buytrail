@@ -19,6 +19,7 @@ Usage
   python3 swiggy_sync.py                  # fetch new orders, stop once caught up
   python3 swiggy_sync.py --full           # walk the whole available history
   python3 swiggy_sync.py --watch 360      # re-check every 360 minutes, forever
+  python3 swiggy_sync.py --from 2026-12-01 --to 2026-12-26  # sync an inclusive date range
   python3 swiggy_sync.py --export-only    # re-export from the DB, no network
 
 Outputs (next to the DB, default ./swiggy/):
@@ -103,7 +104,21 @@ def fetch_page(cookie, after_order_id=""):
     return (payload.get("data") or {}).get("orders") or []
 
 
-def sync(conn, cookie, full=False, max_pages=80, stop_after_known=2):
+def order_local_date(o):
+    """Return an order's local calendar date, or None when its timestamp is unknown."""
+    normalized = normalize(o)
+    epoch = normalized.get("epoch_ms")
+    if epoch:
+        return datetime.fromtimestamp(epoch / 1000).date()
+    ts = normalized.get("order_time", "")
+    try:
+        return datetime.fromisoformat(ts.replace("Z", "+00:00")).astimezone().date()
+    except (ValueError, TypeError):
+        return None
+
+
+def sync(conn, cookie, full=False, max_pages=80, stop_after_known=2,
+         from_date=None, to_date=None):
     known = existing_ids(conn)
     last_id, page, new, consecutive_known = "", 0, 0, 0
 
@@ -114,20 +129,44 @@ def sync(conn, cookie, full=False, max_pages=80, stop_after_known=2):
             print(f"  page {page}: end of history")
             break
 
-        fresh = [o for o in orders if str(o.get("order_id")) not in known]
-        for o in fresh:
-            save_order(conn, o)
-            known.add(str(o.get("order_id")))
-        conn.commit()
-        new += len(fresh)
-        print(f"  page {page}: {len(orders)} orders, {len(fresh)} new")
+        if from_date and to_date:
+            page_dates = [order_local_date(o) for o in orders]
+            saved = added = 0
+            for order, order_date in zip(orders, page_dates):
+                if order_date and from_date <= order_date <= to_date:
+                    order_id = str(order.get("order_id") or "")
+                    if order_id:
+                        if order_id not in known:
+                            added += 1
+                            known.add(order_id)
+                        save_order(conn, order)  # refresh existing records too
+                        saved += 1
+            conn.commit()
+            new += added
+            print(f"  page {page}: {len(orders)} orders inspected, "
+                  f"{saved} in range ({added} new)")
+
+            # Order history is newest-first; once a page reaches before the
+            # requested start date, older pages cannot contain target orders.
+            dated = [d for d in page_dates if d is not None]
+            if dated and min(dated) < from_date:
+                print("  reached orders older than the requested range")
+                break
+        else:
+            fresh = [o for o in orders if str(o.get("order_id")) not in known]
+            for o in fresh:
+                save_order(conn, o)
+                known.add(str(o.get("order_id")))
+            conn.commit()
+            new += len(fresh)
+            print(f"  page {page}: {len(orders)} orders, {len(fresh)} new")
 
         nxt = str(orders[-1].get("order_id") or "")
         if not nxt or nxt == last_id:
             break
         last_id = nxt
 
-        if not full:
+        if not (from_date and to_date) and not full:
             consecutive_known = consecutive_known + 1 if not fresh else 0
             if consecutive_known >= stop_after_known:
                 print("  caught up")
@@ -328,8 +367,25 @@ def main():
                    help="walk the entire available history, not just new orders")
     p.add_argument("--watch", type=int, metavar="MINUTES",
                    help="keep running and re-sync on this interval")
+    p.add_argument("--from", dest="from_date", metavar="YYYY-MM-DD",
+                   help="inclusive start date; must be used with --to")
+    p.add_argument("--to", dest="to_date", metavar="YYYY-MM-DD",
+                   help="inclusive end date; must be used with --from")
     p.add_argument("--export-only", action="store_true", help="skip the network")
     args = p.parse_args()
+
+    if bool(args.from_date) != bool(args.to_date):
+        p.error("--from and --to must be supplied together")
+    if args.from_date and args.to_date:
+        try:
+            from_date = datetime.strptime(args.from_date, "%Y-%m-%d").date()
+            to_date = datetime.strptime(args.to_date, "%Y-%m-%d").date()
+        except ValueError:
+            p.error("dates must use YYYY-MM-DD format")
+        if from_date > to_date:
+            p.error("--from must be on or before --to")
+    else:
+        from_date = to_date = None
 
     os.makedirs(args.dir, exist_ok=True)
     conn = open_db(os.path.join(args.dir, "swiggy.db"))
@@ -338,7 +394,8 @@ def main():
         if not args.export_only:
             cookie = load_cookie(args.cookie_file)
             print(f"[{datetime.now():%Y-%m-%d %H:%M}] syncing")
-            n = sync(conn, cookie, full=args.full)
+            n = sync(conn, cookie, full=args.full,
+                     from_date=from_date, to_date=to_date)
             print(f"  {n} new order(s) stored")
         rows, jpath, cpath = export(conn, args.dir)
         print(f"  wrote {jpath}\n  wrote {cpath}")
