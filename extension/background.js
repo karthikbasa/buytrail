@@ -652,6 +652,14 @@ async function runFirstClubCapture(tabId) {
             needsReview: !detail.orderId || !detail.products?.length,
             diagnostics: detail.diagnostics || null
           };
+          const capturedProducts = (detail.products || []).map(product => ({ ...product }));
+          const capturedQuantity = capturedProducts.reduce((sum, product) => sum + Math.max(1, Number(product.quantity) || 1), 0);
+          const itemCountMismatch = detail.itemCount != null && capturedQuantity !== Number(detail.itemCount);
+          if (itemCountMismatch) {
+            capturedProducts.forEach(product => { product.needsReview = true; });
+          }
+          order.products = capturedProducts;
+          order.needsReview = !detail.orderId || !capturedProducts.length || itemCountMismatch;
           orders.push(order);
           diagnostics.orderAttempts.push({
             signature: card.signature,
