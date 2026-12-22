@@ -6,7 +6,7 @@ const progress = document.getElementById('progress');
 async function refresh() {
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
   const stored = await chrome.storage.local.get(['amazonCaptureProgress', 'firstclubCaptureProgress']);
-  const isAmazon = /^https:\/\/www\\.amazon\\.in\//i.test(tab?.url || '');
+  const isAmazon = /^https:\/\/www\.amazon\.in\//i.test(tab?.url || '');
   const isFirstClub = /firstclub/i.test(tab?.url || '');
   const active = isFirstClub ? stored.firstclubCaptureProgress : stored.amazonCaptureProgress;
 
@@ -43,7 +43,7 @@ button.addEventListener('click', async () => {
     const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
     if (!tab?.id || !tab.url) throw new Error('Open an order history page in the active tab first.');
 
-    if (/^https:\/\/www\\.amazon\\.in\//i.test(tab.url)) {
+    if (/^https:\/\/www\.amazon\.in\//i.test(tab.url)) {
       const [{ result }] = await chrome.scripting.executeScript({
         target: { tabId: tab.id },
         func: () => ({ title: document.title, text: document.body.innerText.slice(0, 500) })
