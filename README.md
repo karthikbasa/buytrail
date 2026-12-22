@@ -128,10 +128,49 @@ Before importing an Amazon or Swiggy JSON file, enter the person's name in the *
 
 ## Blinkit order-history import
 
-Blinkit orders are fetched by the local read-only `blinkit_sync.py` script. The script writes `blinkit/blinkit_orders.json` and `blinkit/blinkit_items.csv`. Keep the `blinkit/` folder, browser profile and database local; never commit order exports or session data.
+Blinkit orders are fetched using the local, read-only `blinkit_sync.py` script. It uses a separate Chrome browser profile and your logged-in Blinkit account to read order history and order details. It does not perform cart, reorder, or payment actions.
 
-To import the JSON, open Buytrail → **Blinkit** → enter the household member under **Person for this import** → **Import Blinkit JSON** → select `blinkit/blinkit_orders.json`.
+### One-time setup
 
-The Blinkit dashboard stores orders and item category edits in browser local storage under its own key, separate from Amazon and Swiggy. Re-importing the same export refreshes matching orders for that person. Cancelled/refunded orders remain visible in order history but are excluded from spend totals and spend charts. Order totals are counted once; fees are displayed for reference and are not added a second time. Item category suggestions are inferred from product names and can be edited in the dashboard.
+Requirements: Python 3 and Google Chrome.
 
-The Blinkit extractor and its website endpoints are unofficial and may change. Review imported data against Blinkit invoices before relying on reports.
+```bash
+python3 -m pip install playwright
+python3 -m playwright install chromium
+```
+
+### Fetch orders
+
+From Terminal, in the repository folder:
+
+```bash
+python3 blinkit_sync.py
+```
+
+Chrome opens with a separate local Buytrail browser profile. Log in to Blinkit if prompted and wait until your orders page is visible, then press Enter in Terminal.
+
+The default scan covers the last 60 days and processes up to 50 orders, with conservative pauses between detail requests. You can use `--days 30` for a shorter window.
+
+The script stores a local SQLite database and exports:
+
+- `blinkit/blinkit_orders.json`
+- `blinkit/blinkit_items.csv`
+
+The extractor retains order status and item details, including pack sizes, quantities, line totals and order-level fees. It checks item and bill reconciliation. Cancelled/refunded orders are retained in the export but excluded from dashboard spending totals.
+
+### Import into Buytrail
+
+1. Open Buytrail and select **Blinkit**.
+2. Enter the household member under **Person for this import**.
+3. Click **Import Blinkit JSON**.
+4. Select `blinkit/blinkit_orders.json`.
+
+The Blinkit dashboard stores orders and item category edits in browser local storage under its own key, separate from Amazon and Swiggy. Re-importing the same export refreshes matching orders for that person.
+
+Order totals are counted once. Fees are displayed for reference and are not added a second time. Category suggestions are inferred from product names and can be edited in the dashboard.
+
+### Privacy and limitations
+
+The browser profile, database and exports are private local data. They are ignored by Git and must never be committed or shared. Do not paste session cookies or OTPs into chats.
+
+Blinkit's website structure and endpoints are unofficial and may change. Review imported data against Blinkit invoices before relying on reports.
