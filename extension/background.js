@@ -633,6 +633,7 @@ async function runFirstClubCapture(tabId) {
             orderTotal: detail.orderTotal ?? card.orderTotal,
             statusText: detail.statusText || card.statusText || '',
             itemCount: detail.itemCount ?? card.itemCount,
+            itemsTotalOriginal: detail.itemsTotalOriginal,
             itemsTotal: detail.itemsTotal,
             deliveryFee: detail.deliveryFee,
             handlingFee: detail.handlingFee,
