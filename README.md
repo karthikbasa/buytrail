@@ -110,11 +110,29 @@ From Terminal, in the folder containing `swiggy_sync.py`, run:
 python3 swiggy_sync.py --full
 ```
 
-The script fetches the available Food Delivery order history and writes the normalized export to `swiggy/sw iggy_orders.json` (without the space: `swiggy/swiggy_orders.json`). It also maintains a local SQLite database and creates an item CSV in the same output folder.
+The script fetches the available Food Delivery order history and writes the normalized export to `swiggy/swiggy_orders.json`. It also maintains a local SQLite database (`swiggy/swiggy.db`) and creates an item CSV (`swiggy/swiggy_items.csv`) in the same output folder.
 
 Then open Buytrail → **Swiggy** → **Import Swiggy JSON**, and select `swiggy/swiggy_orders.json`.
 
-For later updates, run `python3 swiggy_sync.py` to fetch new orders, then import the refreshed JSON into Buytrail. Use `--export-only` to regenerate the JSON/CSV from the local database without contacting Swiggy.
+### Syncing and date-range backfills
+
+For routine updates, run:
+
+```bash
+python3 swiggy_sync.py
+```
+
+This fetches new orders and stops once it is caught up with orders already in the local database.
+
+To fetch or refresh a specific inclusive date range, provide both `--from` and `--to` in `YYYY-MM-DD` format:
+
+```bash
+python3 swiggy_sync.py --from 2026-12-01 --to 2026-12-22
+```
+
+Date-range mode walks the newest-first order history until it reaches orders older than the requested start date. It saves or refreshes only orders within the range; existing records outside the range remain untouched. The script then exports the **complete local database**, not just the selected month, so previously collected months remain available to Buytrail.
+
+Use `--full` to walk the entire available history, or `--export-only` to regenerate the JSON/CSV from the local database without contacting Swiggy. Both `--from` and `--to` must be supplied together.
 
 **Troubleshooting:** If Swiggy returns `Oops!! Something went wrong`, first check that you copied the value from the `_session_tid` cookie row (not `sid` or the device ID). If it still fails, the session may have expired or Swiggy may have changed its undocumented website endpoint; log in again and copy a fresh `_session_tid` value. Never send the cookie to anyone.
 
