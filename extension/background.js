@@ -1,3 +1,5 @@
+importScripts('firstclub.js');
+
 const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
 
 
@@ -445,3 +447,276 @@ function readOrderSummary() {
   const orderTotal = money((body.match(/(?:Order total|Grand total)\s*(₹\s*[\d,]+\.\d{2})/i) || [])[1]);
   return { orderId, orderDateText: date, orderTotal, products, url: location.href };
 }
+
+
+// -----------------------------------------------------------------------------
+// FirstClub UI-only capture. Amazon's existing capture path above is unchanged.
+// -----------------------------------------------------------------------------
+async function setFirstClubProgress(progress) {
+  await chrome.storage.local.set({ firstclubCaptureProgress: progress });
+}
+
+async function waitForFirstClubView(tabId, target, timeoutMs = 14000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    try {
+      const [result] = await chrome.scripting.executeScript({
+        target: { tabId },
+        func: (wanted) => {
+          const body = document.body?.innerText || '';
+          const top = body.slice(0, 700);
+          if (wanted === 'detail') {
+            return /order\s+details/i.test(top) && /order\s*#\s*[A-Z0-9-]+/i.test(body);
+          }
+          return /order\s+history/i.test(top) && !/order\s+details/i.test(top);
+        },
+        args: [target]
+      });
+      if (result?.result) return true;
+    } catch (_) {
+      // A full-page transition may temporarily make the document unavailable.
+    }
+    await sleep(350);
+  }
+  throw new Error('FirstClub did not show the expected ' + target + ' page. Check that the order page is fully loaded.');
+}
+
+async function getFirstClubPageState(tabId) {
+  try {
+    const [result] = await chrome.scripting.executeScript({
+      target: { tabId },
+      func: () => {
+        const body = document.body?.innerText || '';
+        const top = body.slice(0, 700);
+        return {
+          isHistory: /order\s+history/i.test(top) && !/order\s+details/i.test(top),
+          isDetail: /order\s+details/i.test(top) && /order\s*#\s*[A-Z0-9-]+/i.test(body),
+          url: location.href
+        };
+      }
+    });
+    return result?.result || { isHistory: false, isDetail: false };
+  } catch (_) {
+    return { isHistory: false, isDetail: false };
+  }
+}
+
+async function returnToFirstClubHistory(tabId, historyUrl) {
+  try {
+    await chrome.scripting.executeScript({
+      target: { tabId },
+      func: () => { history.back(); }
+    });
+    await waitForFirstClubView(tabId, 'history', 9000);
+    return;
+  } catch (_) {
+    // If the app did not retain a usable history entry, reload its original
+    // Order History URL; the next scan will rehydrate the infinite list.
+  }
+  await navigateAndWait(tabId, historyUrl, 25000);
+  await waitForFirstClubView(tabId, 'history', 12000);
+}
+
+async function downloadFirstClubJson(payload) {
+  const json = JSON.stringify(payload, null, 2);
+  const dataUrl = 'data:application/json;charset=utf-8;base64,' + btoa(unescape(encodeURIComponent(json)));
+  await chrome.downloads.download({
+    url: dataUrl,
+    filename: 'firstclub-orders-' + new Date().toISOString().slice(0, 10) + '.json',
+    saveAs: true
+  });
+}
+
+async function runFirstClubCapture(tabId) {
+  const tab = await chrome.tabs.get(tabId);
+  if (!tab.url || !/firstclub/i.test(tab.url)) {
+    throw new Error('Open FirstClub Order History in the active tab first.');
+  }
+
+  const historyUrl = tab.url;
+  const orders = [];
+  const seenSignatures = new Set();
+  const seenOrderIds = new Set();
+  const diagnostics = {
+    captureScope: 'all_visible_order_history_loaded_by_infinite_scroll',
+    historyUrl,
+    initialScan: null,
+    orderAttempts: [],
+    note: 'Rendered UI only. No API requests, invoice downloads, cookies, or authentication data are used.'
+  };
+
+  try {
+    await waitForFirstClubView(tabId, 'history', 12000);
+    const [scanResult] = await chrome.scripting.executeScript({
+      target: { tabId },
+      func: scanFirstClubOrdersInPage
+    });
+    const initialScan = scanResult?.result;
+    diagnostics.initialScan = initialScan?.diagnostics || null;
+    const cards = initialScan?.orders || [];
+    if (!cards.length) {
+      throw new Error('I could not identify FirstClub order cards on this page. The extension has saved diagnostics; please share the capture error.');
+    }
+
+    await setFirstClubProgress({
+      running: true,
+      message: 'Found ' + cards.length + ' order cards. Opening each order detail…',
+      completed: 0,
+      total: cards.length
+    });
+
+    for (let index = 0; index < cards.length; index++) {
+      const card = cards[index];
+      if (seenSignatures.has(card.signature)) continue;
+      seenSignatures.add(card.signature);
+
+      await setFirstClubProgress({
+        running: true,
+        message: 'Reading FirstClub order ' + (index + 1) + ' of ' + cards.length + '…',
+        completed: index,
+        total: cards.length
+      });
+
+      let opened = null;
+      try {
+        let [openResult] = await chrome.scripting.executeScript({
+          target: { tabId },
+          func: openFirstClubOrderCardInPage,
+          args: [card.signature]
+        });
+        opened = openResult?.result || null;
+
+        // If the browser restored a partially hydrated history view, scroll it
+        // to the bottom once more and retry the exact card signature.
+        if (opened?.reason === 'order_card_not_found_after_scroll') {
+          await chrome.scripting.executeScript({ target: { tabId }, func: scanFirstClubOrdersInPage });
+          [openResult] = await chrome.scripting.executeScript({
+            target: { tabId },
+            func: openFirstClubOrderCardInPage,
+            args: [card.signature]
+          });
+          opened = openResult?.result || null;
+        }
+
+        if (opened?.detailUrl) {
+          await navigateAndWait(tabId, opened.detailUrl, 25000);
+        } else if (!opened?.opened) {
+          diagnostics.orderAttempts.push({
+            signature: card.signature,
+            outcome: opened?.reason || 'could_not_open_order_card'
+          });
+          continue;
+        }
+
+        await waitForFirstClubView(tabId, 'detail', 14000);
+        const [detailResult] = await chrome.scripting.executeScript({
+          target: { tabId },
+          func: readFirstClubOrderDetailsInPage
+        });
+        const detail = detailResult?.result;
+
+        if (!detail?.isDetailPage) {
+          diagnostics.orderAttempts.push({
+            signature: card.signature,
+            outcome: 'order_details_not_detected',
+            diagnostics: detail?.diagnostics || null
+          });
+        } else if (detail.orderId && seenOrderIds.has(detail.orderId)) {
+          diagnostics.orderAttempts.push({
+            signature: card.signature,
+            orderId: detail.orderId,
+            outcome: 'duplicate_order_id_ignored'
+          });
+        } else {
+          if (detail.orderId) seenOrderIds.add(detail.orderId);
+          const order = {
+            orderId: detail.orderId || null,
+            orderDateText: detail.orderDateText || card.dateText || '',
+            orderTotal: detail.orderTotal ?? card.orderTotal,
+            statusText: detail.statusText || card.statusText || '',
+            itemCount: detail.itemCount ?? card.itemCount,
+            itemsTotal: detail.itemsTotal,
+            deliveryFee: detail.deliveryFee,
+            handlingFee: detail.handlingFee,
+            savings: detail.savings,
+            products: detail.products || [],
+            rawText: detail.rawText || card.rawText,
+            detailUrl: detail.url || null,
+            captureStatus: detail.orderId ? 'captured' : 'missing_order_id',
+            needsReview: !detail.orderId || !detail.products?.length,
+            diagnostics: detail.diagnostics || null
+          };
+          orders.push(order);
+          diagnostics.orderAttempts.push({
+            signature: card.signature,
+            orderId: order.orderId,
+            productsCaptured: order.products.length,
+            outcome: order.captureStatus
+          });
+        }
+      } catch (error) {
+        diagnostics.orderAttempts.push({
+          signature: card.signature,
+          outcome: 'capture_error',
+          error: error?.message || String(error)
+        });
+      }
+
+      const state = await getFirstClubPageState(tabId);
+      if (!state.isHistory) {
+        await returnToFirstClubHistory(tabId, historyUrl);
+      }
+      await sleep(350);
+      await setFirstClubProgress({
+        running: true,
+        message: 'Captured ' + orders.length + ' of ' + cards.length + ' FirstClub orders…',
+        completed: index + 1,
+        total: cards.length
+      });
+    }
+  } finally {
+    const state = await getFirstClubPageState(tabId);
+    if (!state.isHistory) {
+      await navigateAndWait(tabId, historyUrl, 25000).catch(() => {});
+    }
+  }
+
+  const payload = {
+    schemaVersion: 3,
+    source: 'firstclub',
+    capturedAt: new Date().toISOString(),
+    pageUrl: historyUrl,
+    orders,
+    diagnostics: {
+      ...diagnostics,
+      ordersFound: diagnostics.initialScan?.matchedOrderCards || 0,
+      ordersCaptured: orders.length,
+      ordersWithProducts: orders.filter(order => order.products.length > 0).length,
+      totalProducts: orders.reduce((sum, order) => sum + order.products.length, 0),
+      ordersNeedingReview: orders.filter(order => order.needsReview).length
+    }
+  };
+
+  await downloadFirstClubJson(payload);
+  await setFirstClubProgress({
+    running: false,
+    done: true,
+    message: 'Finished: captured ' + orders.length + ' FirstClub orders.',
+    completed: orders.length,
+    total: diagnostics.initialScan?.matchedOrderCards || orders.length
+  });
+}
+
+chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (message?.type === 'START_FIRSTCLUB_CAPTURE') {
+    runFirstClubCapture(message.tabId).catch(async error => {
+      await setFirstClubProgress({
+        running: false,
+        error: error?.message || 'FirstClub capture failed.',
+        message: error?.message || 'FirstClub capture failed.'
+      });
+    });
+    sendResponse({ started: true });
+  }
+  return true;
+});
