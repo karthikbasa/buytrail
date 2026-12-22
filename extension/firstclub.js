@@ -77,11 +77,7 @@ async function scanFirstClubOrdersInPage() {
     const totalMatch = text.match(/bill\s+total\s*:\s*₹\s*([\d,]+(?:\.\d{1,2})?)/i);
     const itemMatch = text.match(/\b(\d+)\s+items?\b/i);
     const statusMatch = text.match(/\b(delivered|cancelled|refunded|returned|placed|processing)\b/i);
-    const imageHints = [...card.querySelectorAll('img')]
-      .slice(0, 6)
-      .map(image => clean(image.alt) || (image.currentSrc || image.src || '').split('?')[0].split('/').slice(-1)[0] || '')
-      .filter(Boolean);
-    const signature = [dateText, totalMatch?.[1] || '', itemMatch?.[1] || '', text.slice(0, 220), ...imageHints].join('|');
+    const signature = [dateText, totalMatch?.[1] || '', itemMatch?.[1] || '', text.slice(0, 220)].join('|');
     const link = [...card.querySelectorAll('a[href]')].find(anchor => {
       const label = clean(anchor.innerText || anchor.getAttribute('aria-label'));
       return label && !/rate\s+order/i.test(label) &&
@@ -101,6 +97,7 @@ async function scanFirstClubOrdersInPage() {
     order.dateText && list.findIndex(other => other.signature === order.signature) === index
   );
 
+  const reachedBottom = getTop() + getClientHeight() >= getHeight() - 12;
   scrollToTop();
   await sleep(250);
 
@@ -110,7 +107,7 @@ async function scanFirstClubOrdersInPage() {
       title: document.title,
       url: location.href,
       scrollSteps: steps,
-      reachedBottom: getTop() + getClientHeight() >= getHeight() - 12,
+      reachedBottom,
       scrollContainer: useWindow ? 'document' : (scrollTarget === innerScroller ? 'inner' : 'document-element'),
       maxStepsReached: steps >= maxSteps,
       matchedOrderCards: orders.length,
@@ -255,10 +252,24 @@ function readFirstClubOrderDetailsInPage() {
   const valueAfterLabel = label => {
     const index = lines.findIndex(line => new RegExp('^' + label + '\\b', 'i').test(line));
     if (index < 0) return null;
-    const segment = lines.slice(index, index + 3).join(' ');
-    const values = moneyValues(segment);
-    if (values.length) return values[values.length - 1];
-    const plain = segment.match(new RegExp(label + '\\s*[:：]?\\s*₹?([\\d,]+(?:\\.\\d{1,2})?)\\s*
+    const parseValue = (line, stripLabel = false) => {
+      const value = stripLabel
+        ? line.replace(new RegExp('^' + label + '\\b\\s*[:：]?', 'i'), '').trim()
+        : line.trim();
+      const values = moneyValues(value);
+      if (values.length) return values[values.length - 1];
+      const match = value.match(/^₹?\\s*([\\d,]+(?:\\.\\d{1,2})?)/);
+      return match ? Number(match[1].replace(/,/g, '')) : null;
+    };
+    const onLabelLine = parseValue(lines[index], true);
+    if (onLabelLine != null) return onLabelLine;
+    for (const nextLine of lines.slice(index + 1, index + 3)) {
+      if (/^(?:items total|delivery fee|handling fee|total)\\b/i.test(nextLine)) break;
+      const parsed = parseValue(nextLine);
+      if (parsed != null) return parsed;
+    }
+    return null;
+  };
   const savingsMatch = bodyText.match(/you\s+saved\s+₹\s*([\d,]+(?:\.\d{1,2})?)/i);
 
   return {
