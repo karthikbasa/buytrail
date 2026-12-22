@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
-  "name": "Buytrail \u2014 Amazon Capture",
-  "version": "0.8.0",
-  "description": "Capture Amazon.in order history for your private Buytrail purchase dashboard.",
+  "name": "Buytrail — Order Capture",
+  "version": "0.9.0",
+  "description": "Capture Amazon.in and FirstClub order history for your private Buytrail dashboard.",
   "permissions": [
     "activeTab",
     "scripting",
@@ -18,6 +18,6 @@
   },
   "action": {
     "default_popup": "popup.html",
-    "default_title": "Buytrail Amazon capture"
+    "default_title": "Buytrail order capture"
   }
 }

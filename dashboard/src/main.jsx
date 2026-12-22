@@ -4,6 +4,7 @@ import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxi
 import './style.css';
 import SwiggyDashboard from './SwiggyDashboard.jsx';
 import BlinkitDashboard from './BlinkitDashboard.jsx';
+import FirstClubDashboard from './FirstClubDashboard.jsx';
 import OverviewDashboard from './OverviewDashboard.jsx';
 
 const KEY = 'expense-tracker-amazon-v1';
@@ -163,6 +164,7 @@ function App() {
   if (platform === 'overview') return <main className="shell"><PlatformTabs active={platform} onChange={setPlatform}/><OverviewDashboard/></main>;
   if (platform === 'swiggy') return <main className="shell"><PlatformTabs active={platform} onChange={setPlatform}/><SwiggyDashboard/></main>;
   if (platform === 'blinkit') return <main className="shell"><PlatformTabs active={platform} onChange={setPlatform}/><BlinkitDashboard/></main>;
+  if (platform === 'firstclub') return <main className="shell"><PlatformTabs active={platform} onChange={setPlatform}/><FirstClubDashboard/></main>;
 
   return <main className="shell">
     <PlatformTabs active={platform} onChange={setPlatform}/>
@@ -178,7 +180,7 @@ function App() {
   </main>;
 }
 function PlatformTabs({ active, onChange }) {
-  return <nav className="platform-tabs" aria-label="Shopping platforms"><button className={active === 'overview' ? 'active' : ''} onClick={() => onChange('overview')}>Overview</button><button className={active === 'amazon' ? 'active' : ''} onClick={() => onChange('amazon')}>Amazon</button><button className={active === 'swiggy' ? 'active' : ''} onClick={() => onChange('swiggy')}>Swiggy</button><button className={active === 'blinkit' ? 'active' : ''} onClick={() => onChange('blinkit')}>Blinkit</button></nav>;
+  return <nav className="platform-tabs" aria-label="Shopping platforms"><button className={active === 'overview' ? 'active' : ''} onClick={() => onChange('overview')}>Overview</button><button className={active === 'amazon' ? 'active' : ''} onClick={() => onChange('amazon')}>Amazon</button><button className={active === 'swiggy' ? 'active' : ''} onClick={() => onChange('swiggy')}>Swiggy</button><button className={active === 'blinkit' ? 'active' : ''} onClick={() => onChange('blinkit')}>Blinkit</button><button className={active === 'firstclub' ? 'active' : ''} onClick={() => onChange('firstclub')}>FirstClub</button></nav>;
 }
 
 function TopPurchasesTable({ items }) {
