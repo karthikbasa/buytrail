@@ -10,9 +10,11 @@ Install once:
   python3 -m playwright install chromium
 
 Run:
-  python3 blinkit_sync.py                 # last 60 days, up to 50 orders
-  python3 blinkit_sync.py --days 30       # last 30 days
-  python3 blinkit_sync.py --export-only   # rebuild JSON/CSV from local DB
+  python3 blinkit_sync.py                                      # last 60 days, up to 50 inspected orders
+  python3 blinkit_sync.py --from 2026-11-01 --to 2026-11-30   # November only
+  python3 blinkit_sync.py --from 2026-11-01 --to 2026-11-30 --max-orders 120
+  python3 blinkit_sync.py --days 30                           # last 30 days
+  python3 blinkit_sync.py --export-only                        # rebuild JSON/CSV from local DB
 
 Chrome opens for login. The script waits for you to confirm login before
 requesting order history. It pauses between order details and stops on
@@ -330,11 +332,7 @@ def export(conn):
                     "; ".join(f'{x["label"]}: {x["amount"]}' for x in order["fees"]), order["total"]])
     return orders
 
-def sync(conn, days, max_orders):
-    end_date = date.today()
-    start_date = end_date - timedelta(days=days)
-    start_key, end_key = start_date.isoformat(), end_date.isoformat()
-
+def sync(conn, start_key, end_key, max_orders):
     with sync_playwright() as p:
         try:
             context = p.chromium.launch_persistent_context(
@@ -366,7 +364,7 @@ def sync(conn, days, max_orders):
                         continue
                     if len(seen) >= max_orders:
                         warnings.append(
-                            "Inspection cap reached; increase --max-orders only after a successful smaller test."
+                            "Inspection cap reached; rerun with a higher --max-orders value if needed."
                         )
                         break
 
@@ -390,22 +388,24 @@ def sync(conn, days, max_orders):
                         )
                         continue
 
-                    if order["order_date"] > previous_date:
+                    order_date = order["order_date"]
+                    if order_date > previous_date:
                         chronological = False
-                    previous_date = order["order_date"]
+                    previous_date = order_date
 
-                    if start_key <= order["order_date"] <= end_key:
+                    # Keep only the requested inclusive date range. Newer
+                    # orders still need inspection to reach the requested
+                    # start date in Blinkit's newest-first history.
+                    if start_key <= order_date <= end_key:
                         matches.append(order)
                         save_order(conn, order)
                         conn.commit()
 
-                    if chronological and order["order_date"] < start_key:
+                    if chronological and order_date < start_key:
                         has_more = False
                         break
 
-                if stop_due_to_rate_limit:
-                    break
-                if len(seen) >= max_orders:
+                if stop_due_to_rate_limit or len(seen) >= max_orders:
                     break
                 if chronological and previous_date < start_key:
                     break
@@ -428,29 +428,49 @@ def sync(conn, days, max_orders):
                 for warning in warnings:
                     print(" - " + warning)
             print(
-                f"\\nScanned {len(seen)} orders; {len(matches)} within the last {days} days."
+                f"\\nInspected {len(seen)} orders; saved {len(matches)} in {start_key} to {end_key}."
             )
         finally:
             if detail_page is not None and not detail_page.is_closed():
                 detail_page.close()
             context.close()
 
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--from", dest="from_date", help="inclusive start date, YYYY-MM-DD")
+    parser.add_argument("--to", dest="to_date", help="inclusive end date, YYYY-MM-DD")
     parser.add_argument("--days", type=int, choices=(30, 60, 90), default=60,
-                        help="history window in days (default 60)")
+                        help="recent history window when --from/--to are omitted (default 60 days)")
     parser.add_argument("--max-orders", type=int, default=50,
-                        help="maximum order details to inspect (default 50)")
+                        help="maximum order details to inspect, including orders outside the requested range (default 50)")
     parser.add_argument("--export-only", action="store_true", help="export existing local database without opening Chrome")
     args = parser.parse_args()
-    if not 1 <= args.max_orders <= 50:
-        parser.error("--max-orders must be between 1 and 50")
+
+    if bool(args.from_date) != bool(args.to_date):
+        parser.error("provide both --from and --to, or neither")
+    if args.from_date and args.to_date:
+        try:
+            start_date = date.fromisoformat(args.from_date)
+            end_date = date.fromisoformat(args.to_date)
+        except ValueError:
+            parser.error("--from and --to must use YYYY-MM-DD dates")
+        if start_date > end_date:
+            parser.error("--from must be on or before --to")
+        if end_date > date.today():
+            parser.error("--to cannot be in the future")
+    else:
+        end_date = date.today()
+        start_date = end_date - timedelta(days=args.days)
+
+    if not 1 <= args.max_orders <= 200:
+        parser.error("--max-orders must be between 1 and 200")
+
+    start_key, end_key = start_date.isoformat(), end_date.isoformat()
     DATA_DIR.mkdir(exist_ok=True)
     if not args.export_only:
         conn = db_open()
         try:
-            sync(conn, args.days, args.max_orders)
+            sync(conn, start_key, end_key, args.max_orders)
         finally:
             conn.close()
     conn = db_open()
