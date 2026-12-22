@@ -313,10 +313,10 @@ function readFirstClubOrderDetailsInPage() {
     const match = matches[matches.length-1][1];
     return Number(match.replace(/,/g,''));
   };
-  const valueAfterLabel = label => {
+  const valuesAfterLabel = label => {
     const labelRegex = new RegExp('^' + label + '\\b\\s*[:：]?', 'i');
     const index = lines.findIndex(line => labelRegex.test(line));
-    if (index < 0) return null;
+    if (index < 0) return [];
     const values = [];
     const sameLine = lines[index].replace(labelRegex,'').trim();
     if (sameLine) {
@@ -330,9 +330,13 @@ function readFirstClubOrderDetailsInPage() {
       if (parsed != null) values.push(parsed);
       else if (values.length) break;
     }
+    return values;
+  };
+  const valueAfterLabel = label => {
+    const values = valuesAfterLabel(label);
     return values.length ? values[values.length-1] : null;
   };
-
+  const itemTotals = valuesAfterLabel('Items total');
   const savingsMatch = bodyText.match(/you\s+saved\s+₹\s*([\d,]+(?:\.\d{1,2})?)/i);
   return {
     isDetailPage,
@@ -341,7 +345,8 @@ function readFirstClubOrderDetailsInPage() {
     statusText,
     itemCount: itemCountMatch.length ? Number(itemCountMatch[1]) : null,
     products,
-    itemsTotal: valueAfterLabel('Items total'),
+    itemsTotalOriginal: itemTotals.length > 1 ? itemTotals[0] : null,
+    itemsTotal: itemTotals.length ? itemTotals[itemTotals.length-1] : null,
     deliveryFee: valueAfterLabel('Delivery Fee'),
     handlingFee: valueAfterLabel('Handling Fee'),
     orderTotal: valueAfterLabel('Total'),
