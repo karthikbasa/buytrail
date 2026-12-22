@@ -1,0 +1,252 @@
+// FirstClub UI-only order capture helpers.
+// These functions are injected into the active FirstClub tab by background.js.
+// No API calls, invoice downloads, cookies, or authentication data are accessed.
+
+async function scanFirstClubOrdersInPage() {
+  const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+  const clean = value => (value || '').replace(/\s+/g, ' ').trim();
+  const datePattern = /\b(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun),?\s+\d{1,2}\s+[A-Za-z]{3,9}\s+\d{4},?\s+\d{1,2}:\d{2}\s*[AP]M\b/i;
+  const looksLikeCard = element => {
+    const text = clean(element?.innerText);
+    return text.length > 20 && text.length < 1800 &&
+      /bill\s+total\s*:\s*₹/i.test(text) &&
+      /\b\d+\s+items?\b/i.test(text) &&
+      /\b(?:delivered|cancelled|refunded|returned|placed|processing)\b/i.test(text) &&
+      datePattern.test(text);
+  };
+
+  let previousHeight = 0;
+  let previousCount = 0;
+  let stableRounds = 0;
+  let steps = 0;
+  const maxSteps = 180;
+
+  while (steps < maxSteps) {
+    const height = Math.max(document.body?.scrollHeight || 0, document.documentElement?.scrollHeight || 0);
+    const count = [...document.querySelectorAll('article,section,li,div,a')]
+      .filter(looksLikeCard).length;
+    if (height === previousHeight && count === previousCount) stableRounds++;
+    else stableRounds = 0;
+    previousHeight = height;
+    previousCount = count;
+
+    const atBottom = window.scrollY + window.innerHeight >= height - 12;
+    if (atBottom && stableRounds >= 5) break;
+
+    window.scrollBy(0, Math.max(450, Math.floor(window.innerHeight * 0.78)));
+    await sleep(550);
+    steps++;
+  }
+
+  await sleep(700);
+
+  const candidates = [...document.querySelectorAll('article,section,li,div,a')].filter(looksLikeCard);
+  // Keep the smallest qualifying node for each visible order card; parent wrappers
+  // commonly contain several cards and should not become one giant order.
+  const cards = candidates.filter(element =>
+    ![...element.children].some(child => looksLikeCard(child))
+  );
+
+  const orders = cards.map((card, index) => {
+    const rawText = (card.innerText || '').trim();
+    const text = clean(rawText);
+    const dateText = (text.match(datePattern) || [])[0] || '';
+    const totalMatch = text.match(/bill\s+total\s*:\s*₹\s*([\d,]+(?:\.\d{1,2})?)/i);
+    const itemMatch = text.match(/\b(\d+)\s+items?\b/i);
+    const statusMatch = text.match(/\b(delivered|cancelled|refunded|returned|placed|processing)\b/i);
+    const signature = [dateText, totalMatch?.[1] || '', itemMatch?.[1] || '', text.slice(0, 220)].join('|');
+    const link = [...card.querySelectorAll('a[href]')].find(anchor => {
+      const label = clean(anchor.innerText || anchor.getAttribute('aria-label'));
+      return label && !/rate\s+order/i.test(label) &&
+        (datePattern.test(label) || /order\s+details|view\s+order/i.test(label));
+    });
+    return {
+      index,
+      signature,
+      dateText,
+      itemCount: itemMatch ? Number(itemMatch[1]) : null,
+      orderTotal: totalMatch ? Number(totalMatch[1].replace(/,/g, '')) : null,
+      statusText: statusMatch?.[1] || '',
+      rawText: rawText.slice(0, 1200),
+      detailUrl: link?.href || null
+    };
+  }).filter((order, index, list) =>
+    order.dateText && list.findIndex(other => other.signature === order.signature) === index
+  );
+
+  window.scrollTo(0, 0);
+  await sleep(250);
+
+  return {
+    orders,
+    diagnostics: {
+      title: document.title,
+      url: location.href,
+      scrollSteps: steps,
+      reachedBottom: window.scrollY + window.innerHeight >= Math.max(document.body?.scrollHeight || 0, document.documentElement?.scrollHeight || 0) - 12,
+      maxStepsReached: steps >= maxSteps,
+      matchedOrderCards: orders.length,
+      note: 'Cards are identified from visible status, date, item count and Bill total text. The capture reads rendered UI only.'
+    }
+  };
+}
+
+async function openFirstClubOrderCardInPage(signature) {
+  const clean = value => (value || '').replace(/\s+/g, ' ').trim();
+  const datePattern = /\b(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun),?\s+\d{1,2}\s+[A-Za-z]{3,9}\s+\d{4},?\s+\d{1,2}:\d{2}\s*[AP]M\b/i;
+  const qualifies = element => {
+    const text = clean(element?.innerText);
+    return text.length > 20 && text.length < 1800 &&
+      /bill\s+total\s*:\s*₹/i.test(text) &&
+      /\b\d+\s+items?\b/i.test(text) &&
+      /\b(?:delivered|cancelled|refunded|returned|placed|processing)\b/i.test(text) &&
+      datePattern.test(text);
+  };
+  const candidates = [...document.querySelectorAll('article,section,li,div,a')].filter(qualifies);
+  const cards = candidates.filter(element =>
+    ![...element.children].some(child => qualifies(child))
+  );
+  const card = cards.find(element => {
+    const text = (element.innerText || '').trim();
+    const date = (clean(text).match(datePattern) || [])[0] || '';
+    const amount = (clean(text).match(/bill\s+total\s*:\s*₹\s*([\d,]+(?:\.\d{1,2})?)/i) || [])[1] || '';
+    const itemCount = (clean(text).match(/\b(\d+)\s+items?\b/i) || [])[1] || '';
+    return [date, amount, itemCount, clean(text).slice(0, 220)].join('|') === signature;
+  });
+
+  if (!card) return { opened: false, reason: 'order_card_not_found_after_scroll' };
+
+  const anchor = [...card.querySelectorAll('a[href]')].find(a => {
+    const label = clean(a.innerText || a.getAttribute('aria-label'));
+    return label && !/rate\s+order/i.test(label) &&
+      (datePattern.test(label) || /order\s+details|view\s+order/i.test(label));
+  });
+  if (anchor?.href) return { opened: false, detailUrl: anchor.href };
+
+  card.click();
+  return { opened: true, url: location.href };
+}
+
+function readFirstClubOrderDetailsInPage() {
+  const clean = value => (value || '').replace(/\s+/g, ' ').trim();
+  const moneyValues = value =>
+    [...String(value || '').matchAll(/₹\s*([\d,]+(?:\.\d{1,2})?)/g)]
+      .map(match => Number(match[1].replace(/,/g, '')));
+  const lines = (document.body?.innerText || '').split(/\r?\n/).map(clean).filter(Boolean);
+  const bodyText = lines.join('\n');
+  const headingText = clean([...document.querySelectorAll('h1,h2,h3,[role="heading"]')]
+    .map(element => element.innerText || element.textContent).join(' '));
+  const isDetailPage = /order\s+details/i.test(headingText + ' ' + bodyText.slice(0, 500)) &&
+    /order\s*#\s*[A-Z0-9-]+/i.test(bodyText);
+
+  const idMatch = bodyText.match(/order\s*#\s*([A-Z0-9-]+)/i);
+  const placedMatch = bodyText.match(/your\s+order\s+was\s+placed\s+on\s+([^\n]+)/i);
+  const statusMatch = bodyText.match(/\b(Delivered|Cancelled|Refunded|Returned|Processing|Placed)\b/i);
+  const itemCountMatch = bodyText.match(/item\s+details\s*\(\s*(\d+)\s+items?\s*\)/i);
+
+  const detailsIndex = lines.findIndex(line => /item\s+details\s*\(/i.test(line));
+  const deliveryIndex = lines.findIndex((line, index) => index > detailsIndex && /delivery\s+information/i.test(line));
+  const visibleLines = detailsIndex >= 0
+    ? lines.slice(0, deliveryIndex > detailsIndex ? deliveryIndex : undefined)
+    : lines.slice(0, 180);
+  const rawVisibleText = visibleLines.join('\n').slice(0, 12000);
+
+  // Locate product-name text nodes and walk up to the smallest ancestor that
+  // also contains that product's visible price. Exclude page headings/summary labels.
+  const main = document.querySelector('main,[role="main"]') || document.body;
+  const excluded = /^(?:order details|item details.*|order summary|delivered|cancelled|refunded|returned|processing|placed|download invoice|rate this order|delivery information|continue shopping)$/i;
+  const titleNodes = [...main.querySelectorAll('h1,h2,h3,h4,p,span,div,li')]
+    .map(element => ({ element, text: clean(element.innerText || element.textContent) }))
+    .filter(({ element, text }) =>
+      text.length >= 4 && text.length <= 160 &&
+      !/₹|order\s*#|^\d+\s*(?:pieces?|piece|g|kg|ml|l)\b/i.test(text) &&
+      !/(?:\bx\s*\d+\b|\b\d+\s*x\b)/i.test(text) &&
+      !excluded.test(text) &&
+      !/^(?:items total|delivery fee|handling fee|total|you saved)/i.test(text) &&
+      ![...element.children].some(child => clean(child.innerText || child.textContent) === text)
+    );
+
+  const products = [];
+  const seenTitles = new Set();
+  for (const candidate of titleNodes) {
+    const title = candidate.text;
+    const titleKey = title.toLocaleLowerCase();
+    if (seenTitles.has(titleKey)) continue;
+
+    let row = null;
+    let parent = candidate.element.parentElement;
+    for (let depth = 0; parent && depth < 9; depth++, parent = parent.parentElement) {
+      const rowText = clean(parent.innerText || parent.textContent);
+      if (rowText.length > 520) break;
+      if (rowText.includes(title) && moneyValues(rowText).length && !/order\s+summary/i.test(rowText)) {
+        const otherTitles = titleNodes.filter(item =>
+          item.text !== title && rowText.includes(item.text)
+        );
+        if (!otherTitles.length) {
+          row = { element: parent, text: rowText };
+          break;
+        }
+      }
+    }
+    if (!row) continue;
+
+    const rowLines = (row.element.innerText || row.text).split(/\r?\n/).map(clean).filter(Boolean);
+    const quantityLine = rowLines.find(line => /\b(?:x|×)\s*\d+\s*$/i.test(line) || /\bqty\b/i.test(line)) || '';
+    const quantityMatch = quantityLine.match(/(?:\bx|×)\s*(\d+)\s*$/i) ||
+      quantityLine.match(/\bqty\s*[:：]?\s*(\d+)/i);
+    const quantity = Math.max(1, Number(quantityMatch?.[1] || 1));
+    const unitDescription = quantityLine.replace(/\s*(?:x|×)\s*\d+\s*$/i, '').trim() || null;
+    const prices = moneyValues(row.text);
+    if (!prices.length) continue;
+
+    const originalLineTotal = prices.length > 1 ? prices[0] : null;
+    const lineTotal = prices[prices.length - 1];
+    products.push({
+      itemId: titleKey,
+      title,
+      quantity,
+      unitDescription,
+      originalUnitPrice: originalLineTotal == null ? null : Number((originalLineTotal / quantity).toFixed(2)),
+      unitPrice: Number((lineTotal / quantity).toFixed(2)),
+      originalLineTotal,
+      lineTotal,
+      category: 'Other',
+      priceStatus: 'captured_from_visible_order_details',
+      needsReview: false,
+      rawText: row.text.slice(0, 520)
+    });
+    seenTitles.add(titleKey);
+  }
+
+  const valueAfterLabel = label => {
+    const index = lines.findIndex(line => new RegExp('^' + label + '\\b', 'i').test(line));
+    if (index < 0) return null;
+    const segment = lines.slice(index, index + 3).join(' ');
+    const values = moneyValues(segment);
+    return values.length ? values[values.length - 1] : null;
+  };
+  const savingsMatch = bodyText.match(/you\s+saved\s+₹\s*([\d,]+(?:\.\d{1,2})?)/i);
+
+  return {
+    isDetailPage,
+    orderId: idMatch?.[1] || '',
+    orderDateText: placedMatch?.[1] || '',
+    statusText: statusMatch?.[1] || '',
+    itemCount: itemCountMatch ? Number(itemCountMatch[1]) : null,
+    products,
+    itemsTotal: valueAfterLabel('Items total'),
+    deliveryFee: valueAfterLabel('Delivery Fee'),
+    handlingFee: valueAfterLabel('Handling Fee'),
+    orderTotal: valueAfterLabel('Total'),
+    savings: savingsMatch ? Number(savingsMatch[1].replace(/,/g, '')) : null,
+    rawText: rawVisibleText,
+    url: location.href,
+    diagnostics: {
+      title: document.title,
+      headingText,
+      productCandidates: titleNodes.length,
+      productsMatched: products.length,
+      bodyStart: bodyText.slice(0, 800)
+    }
+  };
+}
