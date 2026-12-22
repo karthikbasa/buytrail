@@ -4,7 +4,25 @@ const KEYS={Amazon:'expense-tracker-amazon-v1',Swiggy:'expense-tracker-swiggy-v1
 const read=(k)=>{try{const v=JSON.parse(localStorage.getItem(k)||'[]');return Array.isArray(v)?v:[]}catch{return[]}};
 const num=(v)=>{if(v==null||v==='')return 0;const n=typeof v==='number'?v:Number(String(v).replace(/[^0-9.-]/g,''));return Number.isFinite(n)?n:0};
 const money=(n)=>new Intl.NumberFormat('en-IN',{style:'currency',currency:'INR',maximumFractionDigits:0}).format(n||0);
-const date=(v)=>{if(!v)return'';const s=String(v).trim(),m=s.match(/^(\d{4}-\d{2}-\d{2})/);if(m)return m[1];const d=new Date(s);return Number.isNaN(d.getTime())?'':`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`};
+const date=(v)=>{
+ if(!v)return'';
+ const s=String(v).trim();
+ const iso=s.match(/^(\d{4}-\d{2}-\d{2})/);
+ if(iso)return iso[1];
+ // FirstClub dates look like "19 December 2026 at 8:29 AM".
+ // Parse the day/month/year explicitly because Date.parse rejects "at".
+ const text=s.match(/^(\d{1,2})\s+([A-Za-z]+)\s+(\d{4})/);
+ if(text){
+  const months={january:'01',february:'02',march:'03',april:'04',may:'05',june:'06',july:'07',august:'08',september:'09',october:'10',november:'11',december:'12'};
+  const month=months[text[2].toLowerCase()];
+  if(month){
+   const day=String(Number(text[1])).padStart(2,'0');
+   return text[3]+'-'+month+'-'+day;
+  }
+ }
+ const d=new Date(s);
+ return Number.isNaN(d.getTime())?'':d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');
+};
 const keyName=(s)=>String(s||'').toLowerCase().replace(/[^a-z0-9]+/g,' ').trim().replace(/\s+/g,' ');
 const excluded=(o)=>/cancel|refund|return/i.test(String(o.status||o.order_status||o.statusText||''));
 const isoLocal=(d)=>`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
