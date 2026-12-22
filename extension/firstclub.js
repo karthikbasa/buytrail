@@ -28,7 +28,7 @@ async function scanFirstClubOrdersInPage() {
         rect.width > window.innerWidth * 0.35;
     })
     .sort((a, b) => (b.clientHeight * b.getBoundingClientRect().width) - (a.clientHeight * a.getBoundingClientRect().width))[0];
-  const useWindow = documentScroller.scrollHeight > window.innerHeight + 140;
+  const useWindow = !innerScroller;
   const scrollTarget = useWindow ? null : (innerScroller || documentScroller);
   const getHeight = () => useWindow ? Math.max(documentScroller.scrollHeight, document.body?.scrollHeight || 0) : scrollTarget.scrollHeight;
   const getTop = () => useWindow ? window.scrollY : scrollTarget.scrollTop;
@@ -70,6 +70,7 @@ async function scanFirstClubOrdersInPage() {
     ![...element.children].some(child => looksLikeCard(child))
   );
 
+  const signatureCounts = new Map();
   const orders = cards.map((card, index) => {
     const rawText = (card.innerText || '').trim();
     const text = clean(rawText);
@@ -77,7 +78,10 @@ async function scanFirstClubOrdersInPage() {
     const totalMatch = text.match(/bill\s+total\s*:\s*₹\s*([\d,]+(?:\.\d{1,2})?)/i);
     const itemMatch = text.match(/\b(\d+)\s+items?\b/i);
     const statusMatch = text.match(/\b(delivered|cancelled|refunded|returned|placed|processing)\b/i);
-    const signature = [dateText, totalMatch?.[1] || '', itemMatch?.[1] || '', text.slice(0, 220)].join('|');
+    const baseSignature = [dateText, totalMatch?.[1] || '', itemMatch?.[1] || '', text.slice(0, 220)].join('|');
+    const occurrence = signatureCounts.get(baseSignature) || 0;
+    signatureCounts.set(baseSignature, occurrence + 1);
+    const signature = baseSignature + '|occurrence:' + occurrence;
     const link = [...card.querySelectorAll('a[href]')].find(anchor => {
       const label = clean(anchor.innerText || anchor.getAttribute('aria-label'));
       return label && !/rate\s+order/i.test(label) &&
@@ -131,13 +135,17 @@ async function openFirstClubOrderCardInPage(signature) {
   const cards = candidates.filter(element =>
     ![...element.children].some(child => qualifies(child))
   );
-  const card = cards.find(element => {
+  const signatureParts = signature.split('|occurrence:');
+  const occurrence = Math.max(0, Number(signatureParts.pop()) || 0);
+  const baseSignature = signatureParts.join('|occurrence:');
+  const matches = cards.filter(element => {
     const text = (element.innerText || '').trim();
     const date = (clean(text).match(datePattern) || [])[0] || '';
     const amount = (clean(text).match(/bill\s+total\s*:\s*₹\s*([\d,]+(?:\.\d{1,2})?)/i) || [])[1] || '';
     const itemCount = (clean(text).match(/\b(\d+)\s+items?\b/i) || [])[1] || '';
-    return [date, amount, itemCount, clean(text).slice(0, 220)].join('|') === signature;
+    return [date, amount, itemCount, clean(text).slice(0, 220)].join('|') === baseSignature;
   });
+  const card = matches[occurrence];
 
   if (!card) return { opened: false, reason: 'order_card_not_found_after_scroll' };
 
