@@ -7,3 +7,6 @@ dist/
 # Swiggy local credentials, database, and generated exports
 swiggy_cookie.txt
 swiggy/
+
+# Blinkit local browser profile, database, and generated exports
+blinkit/
