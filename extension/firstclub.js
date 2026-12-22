@@ -264,10 +264,8 @@ function readFirstClubOrderDetailsInPage() {
       const value = stripLabel
         ? line.replace(new RegExp('^' + label + '\\b\\s*[:：]?', 'i'), '').trim()
         : line.trim();
-      const values = moneyValues(value);
-      if (values.length) return values[values.length - 1];
-      const match = value.match(/^₹?\s*([\d,]+(?:\.\d{1,2})?)/);
-      return match ? Number(match[1].replace(/,/g, '')) : null;
+      const numeric = [...value.matchAll(/(?:₹\\s*)?([\\d,]+(?:\\.\\d{1,2})?)/g)];
+      return numeric.length ? Number(numeric[numeric.length - 1][1].replace(/,/g, '')) : null;
     };
     const onLabelLine = parseValue(lines[index], true);
     if (onLabelLine != null) return onLabelLine;
