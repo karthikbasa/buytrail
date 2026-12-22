@@ -34,6 +34,17 @@ function inferCategory(title) {
   return 'Groceries';
 }
 
+// Preserve previous captured values when a later extraction returns blanks or nulls.
+function mergeCapturedFields(previous = {}, incoming = {}) {
+  const merged = { ...previous, ...incoming };
+  for (const [key, value] of Object.entries(incoming)) {
+    if (value === null || value === undefined || value === '') {
+      if (Object.prototype.hasOwnProperty.call(previous, key)) merged[key] = previous[key];
+    }
+  }
+  return merged;
+}
+
 export default function FirstClubDashboard() {
   const [orders, setOrders] = useState(() => readArray(KEY));
   const [people, setPeople] = useState(() => readArray(PEOPLE_KEY));
@@ -97,14 +108,29 @@ export default function FirstClubDashboard() {
         const key = `${owner}::${id}`, legacyKey = `Unassigned::${id}`;
         const old = byId.get(key)||byId.get(legacyKey);
         if(old) refreshed++; else added++;
-        const oldProducts = new Map((old?.products||[]).map((product,index)=>[product.itemId||product.title||String(index),product]));
-        const products = (Array.isArray(incoming.products)?incoming.products:[]).map((product,index)=>{
+        const oldProducts = Array.isArray(old?.products) ? old.products : [];
+        const incomingProducts = Array.isArray(incoming.products) ? incoming.products : [];
+        const previousProducts = new Map(oldProducts.map((product,index)=>[product.itemId||product.title||String(index),product]));
+        const matchedProductKeys = new Set();
+        const products = incomingProducts.map((product,index)=>{
           const productKey = product.itemId||product.title||String(index);
-          const previous = oldProducts.get(productKey)||{};
-          return {...previous,...product,category:product.category&&product.category!=='Other'?product.category:(previous.category||inferCategory(product.title))};
+          const previous = previousProducts.get(productKey)||{};
+          matchedProductKeys.add(productKey);
+          return {
+            ...mergeCapturedFields(previous,product),
+            unitPrice: product.unitPrice ?? previous.unitPrice ?? null,
+            originalUnitPrice: product.originalUnitPrice ?? previous.originalUnitPrice ?? null,
+            lineTotal: product.lineTotal ?? previous.lineTotal ?? null,
+            category: product.category&&product.category!=='Other'?product.category:(previous.category||inferCategory(product.title||previous.title))
+          };
         });
+        // Keep older products if this capture failed to extract them.
+        for (const [productKey, previous] of previousProducts) {
+          if (!matchedProductKeys.has(productKey)) products.push(previous);
+        }
         byId.delete(legacyKey);
-        byId.set(key,{...(old||{}),...incoming,products,owner,orderDate:getDate(incoming)});
+        const mergedOrder = mergeCapturedFields(old || {},incoming);
+        byId.set(key,{...mergedOrder,products,owner,orderDate:getDate(mergedOrder)});
       }
       persist([...byId.values()].sort((a,b)=>getDate(b).localeCompare(getDate(a))));
       setNotice(`Added ${added} new order(s), refreshed ${refreshed}, skipped ${skipped} without an order ID.`);
