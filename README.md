@@ -124,3 +124,14 @@ This importer uses an undocumented endpoint called by Swiggy's website. It is un
 ## Household expense views
 
 Before importing an Amazon or Swiggy JSON file, enter the person's name in the **Person for this import** field. Names are remembered locally in this browser to make future imports quicker. Use the **Person** filter to view Everyone or one person at a time. Ownership is stored on each imported order in browser local storage; it is not added to the source JSON or committed to the repository. Older orders without an owner appear as **Unassigned** until their export is imported again with a person's name.
+
+
+## Blinkit order-history import
+
+Blinkit orders are fetched by the local read-only `blinkit_sync.py` script. The script writes `blinkit/blinkit_orders.json` and `blinkit/blinkit_items.csv`. Keep the `blinkit/` folder, browser profile and database local; never commit order exports or session data.
+
+To import the JSON, open Buytrail → **Blinkit** → enter the household member under **Person for this import** → **Import Blinkit JSON** → select `blinkit/blinkit_orders.json`.
+
+The Blinkit dashboard stores orders and item category edits in browser local storage under its own key, separate from Amazon and Swiggy. Re-importing the same export refreshes matching orders for that person. Cancelled/refunded orders remain visible in order history but are excluded from spend totals and spend charts. Order totals are counted once; fees are displayed for reference and are not added a second time. Item category suggestions are inferred from product names and can be edited in the dashboard.
+
+The Blinkit extractor and its website endpoints are unofficial and may change. Review imported data against Blinkit invoices before relying on reports.
