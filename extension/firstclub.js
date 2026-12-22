@@ -295,28 +295,3 @@ function readFirstClubOrderDetailsInPage() {
     }
   };
 }
-  const savingsMatch = bodyText.match(/you\s+saved\s+₹\s*([\d,]+(?:\.\d{1,2})?)/i);
-
-  return {
-    isDetailPage,
-    orderId: idMatch?.[1] || '',
-    orderDateText: placedMatch?.[1] || '',
-    statusText: statusMatch?.[1] || '',
-    itemCount: itemCountMatch ? Number(itemCountMatch[1]) : null,
-    products,
-    itemsTotal: valueAfterLabel('Items total'),
-    deliveryFee: valueAfterLabel('Delivery Fee'),
-    handlingFee: valueAfterLabel('Handling Fee'),
-    orderTotal: valueAfterLabel('Total'),
-    savings: savingsMatch ? Number(savingsMatch[1].replace(/,/g, '')) : null,
-    rawText: rawVisibleText,
-    url: location.href,
-    diagnostics: {
-      title: document.title,
-      headingText,
-      productCandidates: titleNodes.length,
-      productsMatched: products.length,
-      bodyStart: bodyText.slice(0, 800)
-    }
-  };
-}
