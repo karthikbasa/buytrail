@@ -15,6 +15,18 @@ const categories = ['Household', 'Personal care', 'Electronics', 'Groceries', 'P
 const money = (n) => new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 0 }).format(n || 0);
 const readSaved = () => { try { const saved = JSON.parse(localStorage.getItem(KEY) || '[]'); return Array.isArray(saved) ? saved.map(normalizeOrderDate) : []; } catch { return []; } };
 
+// Preserve previously captured values when a later extraction is blank or incomplete.
+// Explicit values such as 0 and false remain valid incoming updates.
+function mergeCapturedFields(previous = {}, incoming = {}) {
+  const merged = { ...previous, ...incoming };
+  for (const [key, value] of Object.entries(incoming)) {
+    if (value === null || value === undefined || value === '') {
+      if (Object.prototype.hasOwnProperty.call(previous, key)) merged[key] = previous[key];
+    }
+  }
+  return merged;
+}
+
 function App() {
   const [orders, setOrders] = useState(readSaved);
   const [notice, setNotice] = useState('Import an Amazon capture JSON file to get started.');
@@ -136,18 +148,30 @@ function App() {
           added++;
           continue;
         }
-        const oldItems = new Map((existingOrder.products || []).map((item, index) => [item.itemId || item.url || item.title || String(index), item]));
-        const mergedItems = (incomingOrder.products || []).map((item, index) => {
+        const oldProducts = Array.isArray(existingOrder.products) ? existingOrder.products : [];
+        const incomingProducts = Array.isArray(incomingOrder.products) ? incomingOrder.products : [];
+        const oldItems = new Map(oldProducts.map((item, index) => [item.itemId || item.url || item.title || String(index), item]));
+        const matchedItemKeys = new Set();
+        const mergedItems = incomingProducts.map((item, index) => {
           const itemKey = item.itemId || item.url || item.title || String(index);
           const old = oldItems.get(itemKey) || {};
-          return { ...old, ...item,
+          matchedItemKeys.add(itemKey);
+          return { ...mergeCapturedFields(old, item),
             unitPrice: item.unitPrice ?? old.unitPrice ?? null,
             lineTotal: item.lineTotal ?? old.lineTotal ?? old.itemAmount ?? null,
             category: item.category && item.category !== 'Other' ? item.category : (old.category || item.category || 'Other')
           };
         });
+        // Keep previously captured products that this import did not extract.
+        for (const [itemKey, oldItem] of oldItems) {
+          if (!matchedItemKeys.has(itemKey)) mergedItems.push(oldItem);
+        }
         byId.delete(legacyKey);
-        byId.set(key, normalizeOrderDate({ ...existingOrder, ...incomingOrder, owner, products: mergedItems }));
+        byId.set(key, normalizeOrderDate({
+          ...mergeCapturedFields(existingOrder, incomingOrder),
+          owner,
+          products: mergedItems
+        }));
         refreshed++;
       }
       persist([...byId.values()]);
