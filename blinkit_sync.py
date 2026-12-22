@@ -10,11 +10,13 @@ Install once:
   python3 -m playwright install chromium
 
 Run:
-  python3 blinkit_sync.py                 # last 12 months
-  python3 blinkit_sync.py --months 6      # last 6 months
+  python3 blinkit_sync.py                 # last 60 days, up to 50 orders
+  python3 blinkit_sync.py --days 30       # last 30 days
   python3 blinkit_sync.py --export-only   # rebuild JSON/CSV from local DB
 
-First run opens Chrome. Log in to Blinkit if needed, then leave the window open.
+Chrome opens for login. The script waits for you to confirm login before
+requesting order history. It pauses between order details and stops on
+repeated HTTP 429 rate limits.
 The browser profile, SQLite DB and exports are stored under ./blinkit/ and
 must remain local. Do not commit that folder.
 """
@@ -185,47 +187,121 @@ def response_json(response):
     except Exception as exc:
         raise ValueError("Blinkit response was not valid JSON") from exc
 
+
+class RateLimitError(RuntimeError):
+    """Raised when Blinkit continues rate-limiting after one cautious retry."""
+
+
+def retry_delay(response, default_seconds=60):
+    """Respect Retry-After when available; otherwise wait conservatively."""
+    value = response.headers.get("retry-after", "")
+    try:
+        seconds = int(value)
+    except (TypeError, ValueError):
+        seconds = default_seconds
+    return max(1, min(seconds, 120))
+
+
+def request_history_after_login(page):
+    # The user has already logged in and is looking at the orders page.
+    # A single reload triggers the authenticated history request.
+    with page.expect_response(
+        lambda r: HISTORY_PATH in r.url, timeout=30000
+    ) as info:
+        page.reload(wait_until="domcontentloaded", timeout=45000)
+    return info.value
+
+
 def open_history(page):
-    with page.expect_response(lambda r: HISTORY_PATH in r.url, timeout=25000) as info:
-        page.goto(BASE + "/account/orders", wait_until="domcontentloaded", timeout=45000)
-    response = info.value
+    page.goto(BASE + "/account/orders",
+              wait_until="domcontentloaded", timeout=45000)
+
+    input("Log in to Blinkit in Chrome and wait until your orders page is visible. Then press Enter here...")
+
+    response = request_history_after_login(page)
+    if response.status == 429:
+        delay = retry_delay(response)
+        print(f"Blinkit rate-limited order history (HTTP 429). Waiting {delay} seconds before one retry...")
+        time.sleep(delay)
+        response = request_history_after_login(page)
+
+    if response.status == 429:
+        raise RateLimitError(
+            "Blinkit still returned HTTP 429 after one retry. Stop here and try again later."
+        )
     if not response.ok:
-        raise RuntimeError("Blinkit order history request failed; check login and retry")
+        raise RuntimeError(
+            f"Blinkit order history returned HTTP {response.status}"
+        )
     return parse_history_page(response_json(response))
 
-def read_detail(context, card):
-    page = context.new_page()
-    try:
-        target = f"/v1/layout/order_details/{card['order_id']}"
+
+def read_detail(page, card):
+    target = f"/v1/layout/order_details/{card['order_id']}"
+
+    def fetch():
         with page.expect_response(lambda r: target in r.url, timeout=25000) as info:
             page.goto(card["url"], wait_until="domcontentloaded", timeout=45000)
-        response = info.value
-        if not response.ok:
-            raise RuntimeError("Order detail request failed")
-        header_date = response.headers.get("date")
-        try:
-            response_date = datetime.strptime(header_date, "%a, %d %b %Y %H:%M:%S %Z").astimezone()
-        except Exception:
-            response_date = datetime.now().astimezone()
-        return parse_order_detail(response_json(response), card, response_date)
-    finally:
-        page.close()
+        return info.value
+
+    response = fetch()
+    if response.status == 429:
+        delay = retry_delay(response)
+        print(f"Blinkit rate-limited order {card['order_id']}. Waiting {delay} seconds before one retry...")
+        time.sleep(delay)
+        response = fetch()
+
+    if response.status == 429:
+        raise RateLimitError(
+            f"Blinkit still returned HTTP 429 for order {card['order_id']} after one retry."
+        )
+    if not response.ok:
+        raise RuntimeError(
+            f"Order {card['order_id']} detail returned HTTP {response.status}"
+        )
+
+    header_date = response.headers.get("date")
+    try:
+        response_date = datetime.strptime(
+            header_date, "%a, %d %b %Y %H:%M:%S %Z"
+        ).astimezone()
+    except Exception:
+        response_date = datetime.now().astimezone()
+    return parse_order_detail(response_json(response), card, response_date)
+
 
 def next_history_page(page):
-    try:
-        with page.expect_response(lambda r: HISTORY_PATH in r.url, timeout=12000) as info:
+    def trigger():
+        with page.expect_response(
+            lambda r: HISTORY_PATH in r.url, timeout=12000
+        ) as info:
             page.evaluate("""() => {
               for (const el of [document.scrollingElement, ...document.querySelectorAll('.list, .page-layout')]) {
                 if (el) el.scrollTop = el.scrollHeight;
               }
               window.scrollTo(0, document.body.scrollHeight);
             }""")
-        response = info.value
+        return info.value
+
+    try:
+        response = trigger()
+        if response.status == 429:
+            delay = retry_delay(response)
+            print(f"Blinkit rate-limited the next history page. Waiting {delay} seconds before one retry...")
+            time.sleep(delay)
+            response = trigger()
+        if response.status == 429:
+            raise RateLimitError(
+                "Blinkit continued returning HTTP 429 while loading history. Stopping the sync."
+            )
         if not response.ok:
-            raise RuntimeError("Blinkit failed to load another history page")
+            raise RuntimeError(
+                f"Blinkit history pagination returned HTTP {response.status}"
+            )
         return parse_history_page(response_json(response))
     except PlaywrightTimeoutError:
         return None
+
 
 def db_open():
     conn = sqlite3.connect(DB_PATH)
@@ -254,51 +330,82 @@ def export(conn):
                     "; ".join(f'{x["label"]}: {x["amount"]}' for x in order["fees"]), order["total"]])
     return orders
 
-def sync(conn, months, max_orders):
+def sync(conn, days, max_orders):
     end_date = date.today()
-    start_date = end_date - timedelta(days=months * 31)
+    start_date = end_date - timedelta(days=days)
     start_key, end_key = start_date.isoformat(), end_date.isoformat()
+
     with sync_playwright() as p:
         try:
             context = p.chromium.launch_persistent_context(
                 str(PROFILE_DIR), channel="chrome", headless=False,
-                viewport={"width": 390, "height": 844}, args=["--disable-blink-features=AutomationControlled"]
+                viewport={"width": 390, "height": 844},
+                args=["--disable-blink-features=AutomationControlled"]
             )
         except Exception as exc:
-            raise RuntimeError("Could not launch Chrome via Playwright. Install Playwright and ensure Google Chrome is installed.") from exc
+            raise RuntimeError(
+                "Could not launch Chrome via Playwright. Install Playwright and ensure Google Chrome is installed."
+            ) from exc
+
+        detail_page = None
         try:
-            page = context.pages[0] if context.pages else context.new_page()
-            print("Chrome opened. If Blinkit asks you to log in, complete login in that window.")
-            cards, has_more = open_history(page)
+            history_page = context.pages[0] if context.pages else context.new_page()
+            print("Chrome opened. Log in to Blinkit when prompted.")
+            cards, has_more = open_history(history_page)
+            detail_page = context.new_page()
+
             seen, warnings, matches = set(), [], []
             previous_date = "9999-12-31"
             chronological = True
+            stop_due_to_rate_limit = False
+
             for page_index in range(50):
                 new_count = 0
                 for card in cards:
                     if card["order_id"] in seen:
                         continue
                     if len(seen) >= max_orders:
-                        warnings.append("Inspection cap reached; narrow the date range or raise --max-orders.")
+                        warnings.append(
+                            "Inspection cap reached; increase --max-orders only after a successful smaller test."
+                        )
                         break
+
                     seen.add(card["order_id"])
                     new_count += 1
+
+                    # Pace detail requests. Reuse one tab rather than opening
+                    # and closing a new tab for every order.
+                    if len(seen) > 1:
+                        time.sleep(8)
+
                     try:
-                        order = read_detail(context, card)
+                        order = read_detail(detail_page, card)
+                    except RateLimitError as exc:
+                        warnings.append(str(exc))
+                        stop_due_to_rate_limit = True
+                        break
                     except Exception as exc:
-                        warnings.append(f"Order {card['order_id']} could not be read/reconciled: {exc}")
+                        warnings.append(
+                            f"Order {card['order_id']} could not be read/reconciled: {exc}"
+                        )
                         continue
+
                     if order["order_date"] > previous_date:
                         chronological = False
                     previous_date = order["order_date"]
+
                     if start_key <= order["order_date"] <= end_key:
                         matches.append(order)
                         save_order(conn, order)
                         conn.commit()
+
                     if chronological and order["order_date"] < start_key:
                         has_more = False
                         break
-                if warnings and len(seen) >= max_orders:
+
+                if stop_due_to_rate_limit:
+                    break
+                if len(seen) >= max_orders:
                     break
                 if chronological and previous_date < start_key:
                     break
@@ -307,34 +414,43 @@ def sync(conn, months, max_orders):
                 if not new_count:
                     warnings.append("History pagination repeated orders without progress.")
                     break
-                nxt = next_history_page(page)
+
+                nxt = next_history_page(history_page)
                 if nxt is None:
                     warnings.append("No next history response was observed; scan may be incomplete.")
                     break
                 cards, has_more = nxt
             else:
                 warnings.append("History page cap reached.")
+
             if warnings:
-                print("\nWarnings:")
+                print("\\nWarnings:")
                 for warning in warnings:
                     print(" - " + warning)
-            print(f"\nScanned {len(seen)} orders; {len(matches)} within {months} months.")
+            print(
+                f"\\nScanned {len(seen)} orders; {len(matches)} within the last {days} days."
+            )
         finally:
+            if detail_page is not None and not detail_page.is_closed():
+                detail_page.close()
             context.close()
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--months", type=int, choices=(6, 12), default=12, help="history window: 6 or 12 months (default 12)")
-    parser.add_argument("--max-orders", type=int, default=200, help="maximum order details to inspect (default 200)")
+    parser.add_argument("--days", type=int, choices=(30, 60, 90), default=60,
+                        help="history window in days (default 60)")
+    parser.add_argument("--max-orders", type=int, default=50,
+                        help="maximum order details to inspect (default 50)")
     parser.add_argument("--export-only", action="store_true", help="export existing local database without opening Chrome")
     args = parser.parse_args()
-    if not 1 <= args.max_orders <= 500:
-        parser.error("--max-orders must be between 1 and 500")
+    if not 1 <= args.max_orders <= 50:
+        parser.error("--max-orders must be between 1 and 50")
     DATA_DIR.mkdir(exist_ok=True)
     if not args.export_only:
         conn = db_open()
         try:
-            sync(conn, args.months, args.max_orders)
+            sync(conn, args.days, args.max_orders)
         finally:
             conn.close()
     conn = db_open()
