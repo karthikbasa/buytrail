@@ -151,53 +151,30 @@ function readFirstClubOrderDetailsInPage() {
     : lines.slice(0, 180);
   const rawVisibleText = visibleLines.join('\n').slice(0, 12000);
 
-  // Locate product-name text nodes and walk up to the smallest ancestor that
-  // also contains that product's visible price. Exclude page headings/summary labels.
-  const main = document.querySelector('main,[role="main"]') || document.body;
-  const excluded = /^(?:order details|item details.*|order summary|delivered|cancelled|refunded|returned|processing|placed|download invoice|rate this order|delivery information|continue shopping)$/i;
-  const titleNodes = [...main.querySelectorAll('h1,h2,h3,h4,p,span,div,li')]
-    .map(element => ({ element, text: clean(element.innerText || element.textContent) }))
-    .filter(({ element, text }) =>
-      text.length >= 4 && text.length <= 160 &&
-      !/₹|order\s*#|^\d+\s*(?:pieces?|piece|g|kg|ml|l)\b/i.test(text) &&
-      !/(?:\bx\s*\d+\b|\b\d+\s*x\b)/i.test(text) &&
-      !excluded.test(text) &&
-      !/^(?:items total|delivery fee|handling fee|total|you saved)/i.test(text) &&
-      ![...element.children].some(child => clean(child.innerText || child.textContent) === text)
-    );
-
+  // The visible detail layout renders each product as a title, a quantity/
+  // unit-description line, then its price(s). Anchor on quantity lines to
+  // avoid nested DOM wrappers and duplicate title nodes.
   const products = [];
   const seenTitles = new Set();
-  for (const candidate of titleNodes) {
-    const title = candidate.text;
+  const quantityLinePattern = /^(.*?)\s*(?:x|×)\s*(\d+)\s*$/i;
+  for (let index = Math.max(0, detailsIndex); index < (deliveryIndex > detailsIndex ? deliveryIndex : lines.length); index++) {
+    const quantityLine = lines[index];
+    const quantityMatch = quantityLine.match(quantityLinePattern);
+    if (!quantityMatch) continue;
+
+    const unitDescription = clean(quantityMatch[1]);
+    const quantity = Math.max(1, Number(quantityMatch[2] || 1));
+    const title = lines[index - 1] || '';
+    if (!title || title.length < 3 || title.length > 180 ||
+        /^(?:delivered|order summary|download invoice|rate this order|item details)/i.test(title)) continue;
+
+    const priceLines = lines.slice(index + 1, index + 4);
+    const prices = priceLines.flatMap(line => moneyValues(line));
+    if (!prices.length) continue;
+
     const titleKey = title.toLocaleLowerCase();
     if (seenTitles.has(titleKey)) continue;
-
-    let row = null;
-    let parent = candidate.element.parentElement;
-    for (let depth = 0; parent && depth < 9; depth++, parent = parent.parentElement) {
-      const rowText = clean(parent.innerText || parent.textContent);
-      if (rowText.length > 520) break;
-      if (rowText.includes(title) && moneyValues(rowText).length && !/order\s+summary/i.test(rowText)) {
-        const otherTitles = titleNodes.filter(item =>
-          item.text !== title && rowText.includes(item.text)
-        );
-        if (!otherTitles.length) {
-          row = { element: parent, text: rowText };
-          break;
-        }
-      }
-    }
-    if (!row) continue;
-
-    const rowLines = (row.element.innerText || row.text).split(/\r?\n/).map(clean).filter(Boolean);
-    const quantityLine = rowLines.find(line => /\b(?:x|×)\s*\d+\s*$/i.test(line) || /\bqty\b/i.test(line)) || '';
-    const quantityMatch = quantityLine.match(/(?:\bx|×)\s*(\d+)\s*$/i) ||
-      quantityLine.match(/\bqty\s*[:：]?\s*(\d+)/i);
-    const quantity = Math.max(1, Number(quantityMatch?.[1] || 1));
-    const unitDescription = quantityLine.replace(/\s*(?:x|×)\s*\d+\s*$/i, '').trim() || null;
-    const prices = moneyValues(row.text);
-    if (!prices.length) continue;
+    seenTitles.add(titleKey);
 
     const originalLineTotal = prices.length > 1 ? prices[0] : null;
     const lineTotal = prices[prices.length - 1];
@@ -205,7 +182,7 @@ function readFirstClubOrderDetailsInPage() {
       itemId: titleKey,
       title,
       quantity,
-      unitDescription,
+      unitDescription: unitDescription || null,
       originalUnitPrice: originalLineTotal == null ? null : Number((originalLineTotal / quantity).toFixed(2)),
       unitPrice: Number((lineTotal / quantity).toFixed(2)),
       originalLineTotal,
@@ -213,11 +190,40 @@ function readFirstClubOrderDetailsInPage() {
       category: 'Other',
       priceStatus: 'captured_from_visible_order_details',
       needsReview: false,
-      rawText: row.text.slice(0, 520)
+      rawText: [title, quantityLine, ...priceLines].join(' | ').slice(0, 520)
     });
-    seenTitles.add(titleKey);
   }
 
+  // Fallback to DOM rows for any variant that renders quantity and product text
+  // in a single element rather than on separate visible lines.
+  if (!products.length) {
+    const main = document.querySelector('main,[role="main"]') || document.body;
+    const rows = [...main.querySelectorAll('li,[class*="product"],[class*="item"]')]
+      .map(element => clean(element.innerText || element.textContent))
+      .filter(text => text.length > 5 && text.length < 520 && moneyValues(text).length > 0);
+    for (const rowText of rows) {
+      const rowLines = rowText.split(/\r?\n/).map(clean).filter(Boolean);
+      const quantityIndex = rowLines.findIndex(line => quantityLinePattern.test(line));
+      if (quantityIndex < 1) continue;
+      const title = rowLines[quantityIndex - 1];
+      const quantityMatch = rowLines[quantityIndex].match(quantityLinePattern);
+      const prices = moneyValues(rowText);
+      if (!title || !prices.length) continue;
+      const titleKey = title.toLocaleLowerCase();
+      if (seenTitles.has(titleKey)) continue;
+      seenTitles.add(titleKey);
+      const quantity = Math.max(1, Number(quantityMatch?.[2] || 1));
+      const originalLineTotal = prices.length > 1 ? prices[0] : null;
+      const lineTotal = prices[prices.length - 1];
+      products.push({
+        itemId: titleKey, title, quantity, unitDescription: clean(quantityMatch?.[1]) || null,
+        originalUnitPrice: originalLineTotal == null ? null : Number((originalLineTotal / quantity).toFixed(2)),
+        unitPrice: Number((lineTotal / quantity).toFixed(2)), originalLineTotal, lineTotal,
+        category: 'Other', priceStatus: 'captured_from_visible_order_details_fallback',
+        needsReview: false, rawText: rowText
+      });
+    }
+  }
   const valueAfterLabel = label => {
     const index = lines.findIndex(line => new RegExp('^' + label + '\\b', 'i').test(line));
     if (index < 0) return null;
